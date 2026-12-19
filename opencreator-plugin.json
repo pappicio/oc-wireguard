@@ -1,0 +1,20 @@
+{
+  "id": "oc-wireguard",
+  "name": "OpenCreator WireGuard",
+  "author": "pappicio",
+  "version": "0.3.8",
+  "description": "WireGuard VPN running in the Creator 5 kernel (native modules, about 115 KB of RAM). Users with QR codes and .conf files, admin login, settings web page on port 8792.",
+  "startup": [
+    {
+      "name": "oc-wireguard",
+      "exec": "scripts/start.sh",
+      "type": "service"
+    }
+  ],
+  "scripts": {
+    "install": "scripts/install.sh",
+    "update": "scripts/update.sh",
+    "uninstall": "scripts/uninstall.sh"
+  },
+  "open_link": "http://192.168.1.194:8792/"
+}

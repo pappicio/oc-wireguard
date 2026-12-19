@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+PLUGIN_DIR="${OC_PLUGIN_DIR:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}"
+. "$PLUGIN_DIR/scripts/common.sh"
+
+pkill -f "scripts/oc-wireguard" 2>/dev/null || true
+ip link del wg0 2>/dev/null || true
+
+if [ -x "$PYTHON" ] && [ -f "$PLUGIN_DIR/scripts/oc_navi.py" ]; then
+    OC_NAVI_HOST="$(soc_ip)" "$PYTHON" -I "$PLUGIN_DIR/scripts/oc_navi.py" remove "OC WireGuard" 8792 "/" "$ICON" 93 ||
+        echo "[OC WireGuard] WARNING: Mainsail menu not changed."
+fi
+echo "[OC WireGuard] VPN stopped. Kernel modules stay loaded until the next reboot."
+echo "[OC WireGuard] On the SBC remove the route part with: oc-plugin remove oc-tunneled-wireguard"
+echo "[OC WireGuard] Keys and users kept in $DATA_DIR (delete it to reset)."

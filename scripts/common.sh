@@ -1,0 +1,130 @@
+#!/bin/sh
+# Shared by install.sh and update.sh
+PYTHON="/usr/data/python-hf/bin/python3"
+DATA_DIR="/usr/data/opencreator/oc_wireguard_data"
+ICON="M12,1L3,5V11C3,16.55 6.84,21.74 12,23C17.16,21.74 21,16.55 21,11V5L12,1M12,7C13.4,7 14.8,8.1 14.8,9.5V11C15.4,11 16,11.6 16,12.3V15.8C16,16.4 15.4,17 14.7,17H9.2C8.6,17 8,16.4 8,15.7V12.2C8,11.6 8.6,11 9.2,11V9.5C9.2,8.1 10.6,7 12,7M12,8.2C11.2,8.2 10.5,8.7 10.5,9.5V11H13.5V9.5C13.5,8.7 12.8,8.2 12,8.2Z"
+MODS="wgcompat udp_tunnel libchacha poly1305-mips libchacha20poly1305 libcurve25519-generic libcurve25519 wireguard"
+
+soc_ip() {
+    _s="$(sed -n 's/^soc_ip=//p' "$DATA_DIR/config" 2>/dev/null | head -n 1)"
+    [ -n "$_s" ] || _s="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1)"
+    echo "$_s"
+}
+
+oc_setup() {
+    # Creator 5 only (also in tunneled mode, where oc-plugin reports mode "sbc": no "modes" in the manifest)
+    [ -d /usr/data/opencreator ] ||
+        { echo "[OC WireGuard] ERROR: this plugin is for the Creator 5; on the SBC it installs oc-tunneled-wireguard by itself"; exit 1; }
+    mkdir -p "$DATA_DIR"
+    chmod 700 "$DATA_DIR"
+
+    BIN="$PLUGIN_DIR/scripts/oc-wireguard"
+    [ -f "$BIN" ] || { echo "[OC WireGuard] ERROR: native binary missing: $BIN (run 'make' first)."; exit 1; }
+    chmod 755 "$BIN" "$PLUGIN_DIR/scripts/start.sh" 2>/dev/null || true
+
+    # Kernel modules: built for this exact kernel, refuse anything else.
+    KREL="$(uname -r)"
+    if [ "$KREL" != "5.10.186+" ]; then
+        echo "[OC WireGuard] ERROR: modules are built for kernel 5.10.186+, this printer runs $KREL."
+        exit 1
+    fi
+    for m in $MODS; do
+        [ -f "$PLUGIN_DIR/modules/$m.ko" ] || { echo "[OC WireGuard] ERROR: missing modules/$m.ko"; exit 1; }
+    done
+    chmod 644 "$PLUGIN_DIR"/modules/*.ko 2>/dev/null || true
+
+    # The web page is read by the daemon (root) but keep it readable anyway.
+    chmod 755 "$PLUGIN_DIR" "$PLUGIN_DIR/web" 2>/dev/null || true
+    chmod 644 "$PLUGIN_DIR"/web/* 2>/dev/null || true
+
+    # static SoC IP and WireGuard port: from the settings, else detected / default
+    SOC_IP="$(soc_ip)"
+    WG_PORT="$(sed -n 's/^port=//p' "$DATA_DIR/config" 2>/dev/null | head -n 1)"
+    [ -n "$WG_PORT" ] || WG_PORT=51820
+
+    # open_link of oc-plugin and Mainsail menu by IP, not by name
+    [ -z "$SOC_IP" ] || sed -i "s|\"open_link\": *\"[^\"]*\"|\"open_link\": \"http://$SOC_IP:8792/\"|" "$PLUGIN_DIR/opencreator-plugin.json" 2>/dev/null || true
+    if [ -x "$PYTHON" ] && [ -f "$PLUGIN_DIR/scripts/oc_navi.py" ]; then
+        OC_NAVI_HOST="$SOC_IP" "$PYTHON" -I "$PLUGIN_DIR/scripts/oc_navi.py" add "OC WireGuard" 8792 "/" "$ICON" 93 ||
+            echo "[OC WireGuard] WARNING: Mainsail menu not changed."
+    else
+        echo "[OC WireGuard] WARNING: oc_navi.py or Python missing, Mainsail menu not added."
+    fi
+
+    echo "[OC WireGuard] Settings: http://${SOC_IP:-<SoC IP>}:8792/ (first visit: create the admin)"
+    echo "[OC WireGuard] Mandatory: static IP on the SoC (${SOC_IP:-?}) and on the SBC."
+    echo "[OC WireGuard] Router: forward UDP $WG_PORT from WAN to ${SOC_IP:-<SoC IP>}:$WG_PORT, then set the public IP or DDNS as Endpoint in the page."
+
+    # After an update the old daemon keeps running: stop it, the supervisor starts the new one.
+    pkill -f "scripts/oc-wireguard" 2>/dev/null || true
+}
+
+# ------------------------------------------------------------------
+# SBC (tunneled mode) over SSH, same flow as opencreator-mdns:
+# copies sbc/oc-tunneled-wireguard to ~/oc-tunneled-wireguard on the SBC and runs
+# its bootstrap: oc-plugin (if missing) -> oc-tunneled-mdns (if missing) ->
+# oc-plugin install ~/oc-tunneled-wireguard. Skipped with OC_WG_NO_PEER=1.
+# ------------------------------------------------------------------
+oc_sbc() {
+    SRC="$PLUGIN_DIR/sbc/oc-tunneled-wireguard"
+    SBC_HOSTNAME="opencreatorsbc.local"
+    SBC_DEFAULT_USER="${OC_WG_SBC_USER:-pi}"
+    MANUAL="copy $SRC to ~/oc-tunneled-wireguard on the SBC, then there: sh ~/oc-tunneled-wireguard/scripts/bootstrap.sh"
+
+    [ "${OC_WG_NO_PEER:-}" != 1 ] || return 0
+    [ -f "$SRC/scripts/bootstrap.sh" ] || { echo "[OC WireGuard] WARNING: SBC part missing in the plugin"; return 0; }
+    if ( : < /dev/tty ) 2>/dev/null; then HAVE_TTY=1; else HAVE_TTY=0; fi
+    if [ "$HAVE_TTY" != 1 ]; then echo "[OC WireGuard] No terminal: SBC part skipped. By hand: $MANUAL"; return 0; fi
+
+    say() { printf '%s\n' "$*" > /dev/tty; printf '%s\n' "$*"; }
+    ask() { printf '%s' "$1" > /dev/tty; ANSWER=""; read -r ANSWER < /dev/tty || ANSWER=""; [ -n "$ANSWER" ] || ANSWER="${2:-}"; }
+
+    say ""
+    say "===== SBC (tunneled mode) ====="
+    # static IP saved in the plugin settings first, mDNS only as a fallback
+    SBC_IP="$(sed -n 's/^sbc_host=//p' "$DATA_DIR/config" 2>/dev/null | head -n 1)"
+    echo "$SBC_IP" | grep -Eq '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' ||
+        SBC_IP="$("$PLUGIN_DIR/scripts/oc-wireguard" --resolve "${SBC_IP:-$SBC_HOSTNAME}" 2>/dev/null || true)"
+    if [ -n "$SBC_IP" ]; then
+        say "SBC: $SBC_IP"
+        ask "Install/update oc-tunneled-wireguard on the SBC over SSH? [Y/n]: " "y"
+    else
+        say "No SBC answering as $SBC_HOSTNAME."
+        ask "Is an SBC used for tunneled mode? [y/N]: " "n"
+    fi
+    case "$ANSWER" in y|Y|yes|YES|Yes|s|S|si|SI) ;; *) say "SBC part skipped."; return 0 ;; esac
+
+    ask "SBC IP address [$SBC_IP]: " "$SBC_IP"
+    SSH_HOST="$ANSWER"
+    [ -n "$SSH_HOST" ] || { say "ERROR: IP address is required. By hand: $MANUAL"; return 0; }
+    ask "SSH port [22]: " "22"; SSH_PORT="$ANSWER"
+    ask "SSH username [$SBC_DEFAULT_USER]: " "$SBC_DEFAULT_USER"; SSH_USER="$ANSWER"
+    if ! echo "$SSH_PORT" | grep -Eq '^[0-9]+$' || [ "$SSH_PORT" -lt 1 ] || [ "$SSH_PORT" -gt 65535 ]; then
+        say "ERROR: invalid SSH port."; return 0
+    fi
+    case "$SSH_USER" in ''|*[!A-Za-z0-9._-]*) say "ERROR: invalid user."; return 0;; esac
+    command -v ssh >/dev/null 2>&1 || { say "ERROR: ssh client missing. By hand: $MANUAL"; return 0; }
+
+    # Creator address as seen from the SBC (fallback when mDNS is not there yet)
+    # static SoC IP from the plugin settings (the daemon saves it at first start)
+    CREATOR_IP="$(soc_ip)"
+    [ -n "$CREATOR_IP" ] || { say "ERROR: SoC IP unknown: set it in the plugin page and reinstall."; return 0; }
+    say "SoC static IP for the SBC route: $CREATOR_IP"
+
+    # One SSH connection only (one password): the SBC plugin (a few KB) travels inside
+    # the command as gzip+base64, the SBC unpacks it and runs the bootstrap with a tty.
+    b64() { if command -v base64 >/dev/null 2>&1; then base64 | tr -d '\n'
+            else "$PYTHON" -c 'import base64,sys;sys.stdout.write(base64.b64encode(sys.stdin.buffer.read()).decode())'; fi; }
+    PAYLOAD="$( (cd "$SRC" && tar -cf - .) | gzip -c | b64 )"
+    [ -n "$PAYLOAD" ] || { say "ERROR: cannot pack the SBC part. By hand: $MANUAL"; return 0; }
+    REMOTE_DIR='oc-tunneled-wireguard'
+    RUN_CMD="rm -rf $REMOTE_DIR && mkdir -p $REMOTE_DIR && echo $PAYLOAD | base64 -d | tar -xzf - -C $REMOTE_DIR && sh $REMOTE_DIR/scripts/bootstrap.sh $CREATOR_IP"
+
+    say "Connecting to $SSH_USER@$SSH_HOST:$SSH_PORT (password is not stored)"
+    say ">>> SSH: enter the SBC password, then the sudo password if asked"
+    if ssh -tt -p "$SSH_PORT" -l "$SSH_USER" "$SSH_HOST" "$RUN_CMD" < /dev/tty > /dev/tty 2>&1; then
+        say "[OK] SBC part installed: route 10.8.0.0/24 via $CREATOR_IP kept alive by oc-tunneled-wireguard."
+    else
+        say "ERROR: SBC installation failed (SSH, sudo or oc-plugin error). By hand: $MANUAL"
+    fi
+}

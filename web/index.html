@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OC WireGuard</title>
+<style>
+:root{--bg:#121417;--card:#1c1f24;--line:#2c3038;--tx:#e6e8eb;--mut:#8b929c;--acc:#3fa7ff;--ok:#3ecf8e;--bad:#ff5d5d;--warn:#ffb84d}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--tx)}
+header{display:flex;align-items:center;gap:12px;padding:14px 20px;border-bottom:1px solid var(--line)}
+header h1{font-size:17px;margin:0;font-weight:600}
+header .sp{flex:1}
+.badge{font-size:12px;font-weight:600;padding:2px 9px;border-radius:999px;border:1px solid var(--line)}
+.badge.soc{color:var(--ok);border-color:var(--ok)}.badge.tunneled{color:var(--acc);border-color:var(--acc)}
+select{padding:6px 8px;border-radius:7px;border:1px solid var(--line);background:#111317;color:var(--tx);font:inherit}
+main{max-width:980px;margin:0 auto;padding:18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 18px;margin-bottom:16px}
+.card h2{font-size:14px;margin:0 0 12px;color:var(--mut);font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
+.kv .k{color:var(--mut);font-size:12px}.kv .v{font-size:15px;word-break:break-all}
+label{display:block;color:var(--mut);font-size:12px;margin:0 0 4px}
+input[type=text],input[type=password],input[type=number]{width:100%;padding:8px 10px;border-radius:7px;border:1px solid var(--line);background:#111317;color:var(--tx);font:inherit}
+input:focus{outline:none;border-color:var(--acc)}
+button{padding:8px 14px;border-radius:7px;border:1px solid var(--line);background:#262a31;color:var(--tx);font:inherit;cursor:pointer}
+button:hover{border-color:var(--acc)}
+a.btn{display:inline-block;text-decoration:none;padding:8px 14px;border-radius:7px;font-weight:600}
+a.btn.pri{background:var(--acc);color:#04121f}
+button.pri{background:var(--acc);border-color:var(--acc);color:#04121f;font-weight:600}
+button.del{color:var(--bad)}
+.row{display:flex;gap:10px;align-items:end;flex-wrap:wrap}.row>div{flex:1;min-width:160px}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);vertical-align:middle}
+th{color:var(--mut);font-weight:500;font-size:12px}
+td .acts{display:flex;gap:6px;flex-wrap:wrap}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;background:var(--mut)}
+.dot.on{background:var(--ok)}.dot.off{background:var(--bad)}
+.mut{color:var(--mut)}.err{color:var(--bad)}.warn{color:var(--warn)}
+.login{max-width:340px;margin:12vh auto}
+.login .card>*+*{margin-top:12px}
+.sw{display:flex;align-items:center;gap:8px;color:var(--tx);font-size:14px}
+#modal{position:fixed;inset:0;background:#000b;display:none;align-items:center;justify-content:center;padding:16px}
+#modal .box{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px;max-width:760px;width:100%;max-height:100vh;overflow:auto;text-align:center}
+#modal img{width:100%;max-width:680px;max-height:78vh;object-fit:contain;background:#fff;border-radius:8px}
+#toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#262a31;border:1px solid var(--line);padding:9px 16px;border-radius:8px;display:none}
+code{background:#111317;padding:1px 5px;border-radius:4px;font-size:12px}
+</style>
+</head>
+<body>
+
+<div id="v-login" class="login" hidden>
+  <div class="card">
+    <h2 id="l-title"></h2>
+    <p class="mut" id="l-hint"></p>
+    <div><label data-i18n="user"></label><input id="l-user" type="text" autocomplete="username"></div>
+    <div><label data-i18n="password"></label><input id="l-pass" type="password" autocomplete="current-password"></div>
+    <div id="l-pass2-w" hidden><label data-i18n="repeat_pw"></label><input id="l-pass2" type="password" autocomplete="new-password"></div>
+    <button class="pri" id="l-go" style="width:100%"></button>
+    <div class="err" id="l-err"></div>
+  </div>
+</div>
+
+<div id="v-app" hidden>
+<header>
+  <h1>OC WireGuard</h1><span class="badge" id="mode"></span><span class="mut" id="ver"></span>
+  <span class="sp"></span>
+  <select id="lang"><option value="auto">Auto</option><option value="it">Italiano</option><option value="en">English</option></select>
+  <a class="btn pri" id="b-mainsail" target="_blank" rel="noopener" href="#"><span data-i18n="open_mainsail"></span></a>
+  <span class="mut" id="who"></span>
+  <button id="b-logout" data-i18n="logout"></button>
+</header>
+<main>
+  <div class="card" style="border-color:var(--warn)">
+    <h2 data-i18n="howto"></h2>
+    <ol style="margin:0;padding-left:20px;line-height:1.8">
+      <li data-i18n="howto_static"></li>
+      <li><span data-i18n="howto_pf"></span> <code id="r-pf"></code></li>
+      <li data-i18n="howto_ep"></li>
+    </ol>
+  </div>
+  <div class="card">
+    <h2 data-i18n="status"></h2>
+    <div class="grid">
+      <div class="kv"><div class="k" data-i18n="vpn"></div><div class="v" id="s-state">-</div></div>
+      <div class="kv"><div class="k" data-i18n="udp_port"></div><div class="v" id="s-port">-</div></div>
+      <div class="kv"><div class="k" data-i18n="ep_in_qr"></div><div class="v" id="s-ep">-</div></div>
+      <div class="kv"><div class="k" data-i18n="vpn_net"></div><div class="v" id="s-net">-</div></div>
+      <div class="kv"><div class="k">SBC</div><div class="v" id="s-sbc">-</div></div>
+      <div class="kv"><div class="k" data-i18n="ram_mod"></div><div class="v" id="s-rmod">-</div></div>
+      <div class="kv"><div class="k" data-i18n="ram_dae"></div><div class="v" id="s-rdae">-</div></div>
+      <div class="kv"><div class="k" data-i18n="ram_avl"></div><div class="v" id="s-ravl">-</div></div>
+    </div>
+    <p class="warn" id="s-epwarn" data-i18n="ep_warn" hidden></p>
+    <p class="err" id="s-err"></p>
+
+  </div>
+
+  <div class="card">
+    <h2 data-i18n="users"></h2>
+    <div class="row" style="margin-bottom:12px">
+      <div><label data-i18n="new_user"></label><input id="p-name" type="text" maxlength="32"></div>
+      <button class="pri" id="b-add" data-i18n="add"></button>
+    </div>
+    <table>
+      <thead><tr><th data-i18n="name"></th><th data-i18n="vpn_ip"></th><th data-i18n="last_seen"></th><th data-i18n="traffic"></th><th></th></tr></thead>
+      <tbody id="p-list"></tbody>
+    </table>
+    <p class="mut" id="p-empty" data-i18n="no_users"></p>
+  </div>
+
+  <div class="card">
+    <h2 data-i18n="settings"></h2>
+    <div class="row">
+      <div><label data-i18n="listen_port"></label><input id="c-port" type="number" min="1" max="65535"></div>
+      <div style="flex:2"><label data-i18n="pub_ep"></label><input id="c-ep" type="text" placeholder="myhome.duckdns.org"></div>
+      <div><label data-i18n="client_dns"></label><input id="c-dns" type="text" placeholder="192.168.1.1"></div>
+      <div><label data-i18n="soc_ip"></label><input id="c-soc" type="text"></div>
+      <div><label data-i18n="sbc_host"></label><input id="c-sbc" type="text" placeholder="192.168.1.x"></div>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <label class="sw"><input type="checkbox" id="c-en"> <span data-i18n="vpn_on"></span></label>
+      <span class="sp" style="flex:1"></span>
+      <button class="pri" id="b-save" data-i18n="apply"></button>
+    </div>
+    <p class="mut" data-i18n="ip_note"></p>
+    <p class="mut" data-i18n="settings_note"></p>
+  </div>
+
+  <div class="card">
+    <h2 data-i18n="admin_creds"></h2>
+    <div class="row">
+      <div><label data-i18n="new_admin_user"></label><input id="a-user" type="text"></div>
+      <div><label data-i18n="cur_pw"></label><input id="a-old" type="password" autocomplete="current-password"></div>
+      <div><label data-i18n="new_pw"></label><input id="a-new" type="password" autocomplete="new-password"></div>
+      <button id="b-pw" data-i18n="change"></button>
+    </div>
+  </div>
+</main>
+</div>
+
+<div id="modal"><div class="box">
+  <h2 id="m-title" style="margin-top:0"></h2>
+  <img id="m-qr" alt="QR">
+  <p class="mut" data-i18n="qr_help"></p>
+  <div class="row" style="justify-content:center"><button id="m-dl" data-i18n="dl_conf"></button><button class="pri" id="m-close" data-i18n="close"></button></div>
+</div></div>
+<div id="toast"></div>
+
+<script>
+const $=id=>document.getElementById(id);
+const L={
+it:{user:'Utente',password:'Password',repeat_pw:'Ripeti password',login:'Accesso',enter:'Entra',
+setup_title:"Primo avvio: crea l'admin",setup_hint:'Scegli utente e password per gestire la VPN.',create_admin:'Crea admin',
+pw_mismatch:'Le password non coincidono',sbc_host:'IP SBC (Raspberry), vuoto = nessuna SBC',howto:'Da fare una volta',howto_static:'Obbligatorio: IP statico (o DHCP riservato sul router) sia sulla Creator 5 (SoC) sia sulla SBC (Raspberry). Se cambiano, reimpostali qui sotto e reinstalla il plugin.',howto_pf:'Sul router apri la porta UDP (port forward da WAN) verso l\'IP SoC:',howto_ep:'In Impostazioni metti come Endpoint (obbligatorio) il tuo IP pubblico, o un servizio DDNS se l\'IP pubblico cambia; poi crea gli utenti e scansiona i QR.',soc_ip:'IP SoC (Creator 5)',ip_note:'IP SoC e IP SBC finiscono nei QR: dal telefono li apri con gli stessi indirizzi di casa. Se IP SBC è vuoto e opencreatorsbc.local risponde, viene compilato da solo.',not_found:'non trovata',open_mainsail:'Apri Mainsail',sbc_changed:'IP SBC cambiato: rifai i QR per raggiungerla dalla VPN.',
+'invalid SBC IP':'IP SBC non valido','set the public endpoint first':'Prima metti l\'Endpoint pubblico','endpoint required (public IP or DDNS)':'Endpoint obbligatorio (IP pubblico o DDNS)','invalid SoC IP':'IP SoC non valido',logout:'Esci',status:'Stato',vpn:'VPN',udp_port:'Porta UDP',ep_in_qr:'Endpoint nei QR',
+vpn_net:'Rete VPN',ram_mod:'RAM moduli kernel',ram_dae:'RAM demone',ram_avl:'RAM libera stampante',
+ep_warn:'Manca l\'Endpoint: in Impostazioni metti il tuo IP pubblico o un servizio DDNS (es. myhome.duckdns.org). Finché manca, i QR non si possono creare.',need_ep:'Prima metti l\'Endpoint (IP pubblico o DDNS) in Impostazioni',
+users:'Utenti',new_user:'Nome nuovo utente (es. Tel Pappicio)',add:'Aggiungi',name:'Nome',vpn_ip:'IP VPN',last_seen:'Ultimo contatto',traffic:'Traffico',
+no_users:"Nessun utente. Aggiungine uno e scansiona il QR con l'app WireGuard.",settings:'Impostazioni',listen_port:'Porta UDP in ascolto',
+pub_ep:'Endpoint pubblico: IP o DDNS (obbligatorio)',client_dns:'DNS per i client (opzionale)',vpn_on:'VPN attiva',apply:'Applica',
+settings_note:"Se cambi porta o endpoint, i QR già scansionati vanno rifatti. Se spegni la VPN mentre ci sei collegato da fuori, perdi l'accesso.",
+admin_creds:'Credenziali admin',new_admin_user:'Utente admin',cur_pw:'Password attuale',new_pw:'Nuova password',change:'Cambia',
+qr_help:'App WireGuard → + → Scansiona da codice QR.<br>Contiene la chiave privata: non condividerlo.',dl_conf:'Scarica .conf',close:'Chiudi',
+on:'attiva',off:'spenta',err:'errore',never:'mai',now:'adesso',s_ago:' s fa',m_ago:' min fa',h_ago:' h fa',d_ago:' g fa',
+del:'Elimina',del_confirm:'Eliminare "{n}"? Il suo QR smetterà di funzionare.',user_deleted:'Utente eliminato',write_name:'Scrivi un nome',
+applied:'Applicato',creds_updated:'Credenziali aggiornate',
+'admin already configured':'Admin già configurato','invalid user (letters, digits, . _ -)':'Utente non valido (lettere, numeri, . _ -)',
+'password must be 6 to 64 characters':'Password da 6 a 64 caratteri','wrong user or password':'Utente o password errati',
+'current password is wrong':'Password attuale errata','invalid port':'Porta non valida','invalid endpoint (host or host:port)':'Endpoint non valido (host o host:porta)',
+'invalid DNS':'DNS non valido','port already used by the web page':'Porta già usata dalla pagina web',
+'invalid name (max 32: letters, digits, space . _ -)':'Nome non valido (max 32: lettere, numeri, spazio . _ -)',
+'too many users':'Troppi utenti','no free addresses':'Indirizzi esauriti','user not found':'Utente non trovato','QR too large':'QR troppo grande',
+'login required':'Login richiesto'},
+en:{user:'User',password:'Password',repeat_pw:'Repeat password',login:'Sign in',enter:'Sign in',
+setup_title:'First start: create the admin',setup_hint:'Choose user and password to manage the VPN.',create_admin:'Create admin',
+pw_mismatch:'Passwords do not match',sbc_host:'SBC IP (Raspberry), empty = no SBC',howto:'To do once',howto_static:'Mandatory: static IP (or DHCP reservation on the router) on both the Creator 5 (SoC) and the SBC (Raspberry). If they change, set them again below and reinstall the plugin.',howto_pf:'On the router open the UDP port (port forward from WAN) to the SoC IP:',howto_ep:'In Settings set the Endpoint (required): your public IP, or a DDNS service if your public IP changes; then create users and scan the QR codes.',soc_ip:'SoC IP (Creator 5)',ip_note:'SoC IP and SBC IP go into the QR codes: from the phone you open them with the same home addresses. If SBC IP is empty and opencreatorsbc.local answers, it is filled in automatically.',not_found:'not found',open_mainsail:'Open Mainsail',logout:'Log out',status:'Status',vpn:'VPN',udp_port:'UDP port',ep_in_qr:'Endpoint in QR codes',
+vpn_net:'VPN network',ram_mod:'Kernel modules RAM',ram_dae:'Daemon RAM',ram_avl:'Printer free RAM',
+ep_warn:'Endpoint missing: in Settings set your public IP or a DDNS service (e.g. myhome.duckdns.org). Until then QR codes cannot be created.',need_ep:'First set the Endpoint (public IP or DDNS) in Settings',
+users:'Users',new_user:'New user name (e.g. Phone Pappicio)',add:'Add',name:'Name',vpn_ip:'VPN IP',last_seen:'Last contact',traffic:'Traffic',
+no_users:'No users. Add one and scan the QR code with the WireGuard app.',settings:'Settings',listen_port:'UDP listen port',
+pub_ep:'Public endpoint: IP or DDNS (required)',client_dns:'DNS for clients (optional)',vpn_on:'VPN enabled',apply:'Apply',
+settings_note:'If you change port or endpoint, QR codes already scanned must be redone. If you turn the VPN off while connected from outside, you lose access.',
+admin_creds:'Admin credentials',new_admin_user:'Admin user',cur_pw:'Current password',new_pw:'New password',change:'Change',
+qr_help:'WireGuard app → + → Scan from QR code.<br>It contains the private key: do not share it.',dl_conf:'Download .conf',close:'Close',
+on:'on',off:'off',err:'error',never:'never',now:'now',s_ago:' s ago',m_ago:' min ago',h_ago:' h ago',d_ago:' d ago',
+del:'Delete',del_confirm:'Delete "{n}"? Its QR code will stop working.',user_deleted:'User deleted',write_name:'Type a name',
+applied:'Applied',creds_updated:'Credentials updated'}
+};
+let lang='auto';try{lang=localStorage.getItem('ocwg_lang')||'auto'}catch(e){}
+function curLang(){if(lang!=='auto')return lang;return (navigator.language||'en').toLowerCase().startsWith('it')?'it':'en'}
+function T(k){const d=L[curLang()];return (d&&d[k])||L.en[k]||k}
+function applyLang(){document.documentElement.lang=curLang();document.querySelectorAll('[data-i18n]').forEach(e=>e.innerHTML=T(e.dataset.i18n));$('lang').value=lang}
+
+let st=null,setupMode=false,curId=0,timer=null;
+
+function toast(m,bad){const t=$('toast');t.textContent=m;t.style.color=bad?'var(--bad)':'';t.style.display='block';clearTimeout(t._h);t._h=setTimeout(()=>t.style.display='none',3000)}
+function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function fmtB(n){if(n<1024)return n+' B';if(n<1048576)return(n/1024).toFixed(1)+' KB';if(n<1073741824)return(n/1048576).toFixed(1)+' MB';return(n/1073741824).toFixed(2)+' GB'}
+function ago(ts,now){if(!ts)return'<span class="mut">'+T('never')+'</span>';const d=now-ts;if(d<5)return T('now');if(d<60)return d+T('s_ago');if(d<3600)return Math.floor(d/60)+T('m_ago');if(d<86400)return Math.floor(d/3600)+T('h_ago');return Math.floor(d/86400)+T('d_ago')}
+
+async function api(path,data){
+  const o={credentials:'same-origin'};
+  if(data){o.method='POST';o.headers={'Content-Type':'application/x-www-form-urlencoded'};o.body=new URLSearchParams(data).toString()}
+  const r=await fetch(path,o);let j={};try{j=await r.json()}catch(e){}
+  if(r.status===401&&path!=='/api/login'){show('login');throw new Error(j.error||'login')}
+  if(!r.ok)throw new Error(T(j.error||('error '+r.status)));
+  return j;
+}
+
+function show(v){
+  $('v-login').hidden=v!=='login';$('v-app').hidden=v!=='app';
+  if(v==='app'){refresh();clearInterval(timer);timer=setInterval(refresh,5000)}else clearInterval(timer);
+}
+
+async function boot(){
+  const w=await api('/api/whoami');
+  $('ver').textContent='v'+w.version;setMode(w.mode);
+  setupMode=w.setup;
+  if(w.logged)return show('app');
+  loginTexts();
+  $('l-pass2-w').hidden=!setupMode;
+  show('login');
+}
+
+$('l-go').onclick=async()=>{
+  $('l-err').textContent='';
+  const u=$('l-user').value.trim(),p=$('l-pass').value;
+  if(setupMode&&p!==$('l-pass2').value){$('l-err').textContent=T('pw_mismatch');return}
+  try{await api(setupMode?'/api/setup':'/api/login',{user:u,pass:p});$('l-pass').value=$('l-pass2').value='';show('app')}
+  catch(e){$('l-err').textContent=e.message}
+};
+$('l-pass').onkeydown=$('l-pass2').onkeydown=e=>{if(e.key==='Enter')$('l-go').click()};
+
+$('b-logout').onclick=async()=>{await api('/api/logout',{});location.reload()};
+
+async function refresh(){
+  let s;try{s=await api('/api/status')}catch(e){return}
+  const first=!st;st=s;
+  $('who').textContent=s.admin_user;setMode(s.mode);
+  {const u=mainsailUrl(s),b=$('b-mainsail');b.href=u||'#';b.title=u||T('not_found');b.style.opacity=u?1:.4}
+  $('s-state').innerHTML=s.enabled?(s.up?'<span class="dot on"></span>'+T('on'):'<span class="dot off"></span>'+T('err')):'<span class="dot"></span>'+T('off');
+  $('s-port').textContent=s.port;
+  $('s-ep').textContent=s.endpoint_eff||'-';
+  $('s-net').textContent=s.net;
+  $('s-sbc').textContent=s.sbc_ip||'-';
+  if(!first&&s.sbc_host&&!$('c-sbc').value&&document.activeElement!==$('c-sbc'))$('c-sbc').value=s.sbc_host;
+  {const soc=s.soc_ip||s.lan_ip;$('r-pf').textContent='UDP '+s.port+' → '+soc+':'+s.port}
+  $('s-rmod').textContent=s.ram.modules>=0?fmtB(s.ram.modules):'-';
+  $('s-rdae').textContent=s.ram.daemon_kb>=0?fmtB(s.ram.daemon_kb*1024):'-';
+  $('s-ravl').textContent=s.ram.avail_kb>=0?fmtB(s.ram.avail_kb*1024):'-';
+  $('s-epwarn').hidden=!!s.endpoint;
+  $('s-err').textContent=s.error||'';
+  if(first){$('c-sbc').value=s.sbc_host;$('c-soc').value=s.soc_ip;$('c-soc').placeholder=s.lan_ip;$('c-port').value=s.port;$('c-ep').value=s.endpoint;$('c-dns').value=s.dns;$('c-en').checked=s.enabled;$('a-user').value=s.admin_user}
+  $('p-empty').hidden=s.peers.length>0;
+  $('p-list').innerHTML=s.peers.map(p=>{
+    const live=p.handshake&&s.now-p.handshake<180;
+    return `<tr><td><span class="dot ${live?'on':''}"></span>${esc(p.name)}</td><td>${p.ip}</td>
+    <td>${ago(p.handshake,s.now)}${p.endpoint?'<br><span class="mut">'+esc(p.endpoint)+'</span>':''}</td>
+    <td>↓${fmtB(p.rx)} ↑${fmtB(p.tx)}</td>
+    <td><div class="acts"><button data-qr="${p.id}">QR</button><button data-dl="${p.id}">.conf</button><button class="del" data-del="${p.id}">${T('del')}</button></div></td></tr>`}).join('');
+}
+
+$('p-list').onclick=async e=>{
+  const b=e.target.closest('button');if(!b)return;
+  const p=st.peers.find(x=>x.id==(b.dataset.qr||b.dataset.dl||b.dataset.del));if(!p)return;
+  if(b.dataset.qr)openQR(p);
+  else if(b.dataset.dl){if(!st.endpoint){toast(T('need_ep'),1);return}location.href='/api/peer/conf?id='+p.id}
+  else if(confirm(T('del_confirm').replace('{n}',p.name))){
+    try{await api('/api/peer/del',{id:p.id});toast(T('user_deleted'));refresh()}catch(err){toast(err.message,1)}
+  }
+};
+
+function openQR(p){if(!st.endpoint){toast(T('need_ep'),1);return}curId=p.id;$('m-title').textContent=p.name+' ('+p.ip+')';$('m-qr').src='/api/peer/qr?id='+p.id+'&t='+Date.now();$('modal').style.display='flex'}
+$('m-close').onclick=()=>$('modal').style.display='none';
+$('modal').onclick=e=>{if(e.target.id==='modal')$('modal').style.display='none'};
+$('m-dl').onclick=()=>location.href='/api/peer/conf?id='+curId;
+
+$('b-add').onclick=async()=>{
+  const n=$('p-name').value.trim();if(!n){toast(T('write_name'),1);return}
+  try{const r=await api('/api/peer/add',{name:n});$('p-name').value='';await refresh();const p=st.peers.find(x=>x.id==r.id);if(p)openQR(p)}
+  catch(e){toast(e.message,1)}
+};
+$('p-name').onkeydown=e=>{if(e.key==='Enter')$('b-add').click()};
+
+$('b-save').onclick=async()=>{
+  try{await api('/api/settings',{port:$('c-port').value,endpoint:$('c-ep').value.trim(),dns:$('c-dns').value.trim(),sbc_host:$('c-sbc').value.trim(),soc_ip:$('c-soc').value.trim(),enabled:$('c-en').checked?'1':'0'});toast(T('applied'));refresh()}
+  catch(e){toast(e.message,1)}
+};
+
+$('b-pw').onclick=async()=>{
+  try{await api('/api/password',{user:$('a-user').value.trim(),old:$('a-old').value,new:$('a-new').value});$('a-old').value=$('a-new').value='';toast(T('creds_updated'))}
+  catch(e){toast(e.message,1)}
+};
+
+function mainsailUrl(s){if(s.mode==='tunneled')return s.sbc_ip?'http://'+s.sbc_ip+'/':'';return 'http://'+location.hostname+'/'}
+function setMode(m){const e=$('mode');if(!m){e.hidden=true;return}e.hidden=false;e.className='badge '+m;e.textContent=m==='tunneled'?'Tunneled':'SoC'}
+function loginTexts(){$('l-title').textContent=T(setupMode?'setup_title':'login');$('l-hint').textContent=setupMode?T('setup_hint'):'';$('l-go').textContent=T(setupMode?'create_admin':'enter')}
+$('lang').onchange=()=>{lang=$('lang').value;try{localStorage.setItem('ocwg_lang',lang)}catch(e){}applyLang();loginTexts();if(st)refresh()};
+applyLang();
+boot().catch(e=>document.body.textContent='Errore: '+e.message);
+</script>
+</body>
+</html>

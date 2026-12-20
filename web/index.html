@@ -196,7 +196,7 @@ function curLang(){if(lang!=='auto')return lang;return (navigator.language||'en'
 function T(k){const d=L[curLang()];return (d&&d[k])||L.en[k]||k}
 function applyLang(){document.querySelectorAll('#p-role option').forEach(o=>o.textContent=T('r_'+o.value));document.documentElement.lang=curLang();document.querySelectorAll('[data-i18n]').forEach(e=>e.innerHTML=T(e.dataset.i18n));$('lang').value=lang}
 
-let st=null,setupMode=false,curId=0,timer=null;
+let rxSeen={},st=null,setupMode=false,curId=0,timer=null;
 
 function toast(m,bad){const t=$('toast');t.textContent=m;t.style.color=bad?'var(--bad)':'';t.style.display='block';clearTimeout(t._h);t._h=setTimeout(()=>t.style.display='none',3000)}
 function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
@@ -260,7 +260,12 @@ async function refresh(){
   $('p-empty').hidden=s.peers.length>0;
   const ae=document.activeElement;if(ae&&ae.closest&&ae.closest('#p-list select'))return; /* don't close an open role menu */
   $('p-list').innerHTML=s.peers.map(p=>{
-    const live=p.handshake&&s.now-p.handshake<180;
+    /* connected = received bytes grew in the last 40 s (the QR codes have a 25 s keepalive);
+       before two samples, fall back to a recent handshake */
+    const seen=rxSeen[p.id];
+    if(!seen||seen.rx!==p.rx)rxSeen[p.id]={rx:p.rx,t:Date.now(),first:!seen};
+    const r=rxSeen[p.id];
+    const live=r.first?(p.handshake&&s.now-p.handshake<40):(Date.now()-r.t<40000&&p.handshake>0);
     return `<tr><td><span class="dot ${live?'on':''}"></span>${esc(p.name)}</td><td><select class="rsel" data-role="${p.id}">${['viewer','operator','full','admin'].map(r=>`<option value="${r}" ${p.role===r?'selected':''}>${T('r_'+r)}</option>`).join('')}</select></td><td>${p.ip}</td>
     <td>${ago(p.handshake,s.now)}${p.endpoint?'<br><span class="mut">'+esc(p.endpoint)+'</span>':''}</td>
     <td>↓${fmtB(p.rx)} ↑${fmtB(p.tx)}</td>

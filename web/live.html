@@ -45,8 +45,14 @@ td.t{text-align:right;font-variant-numeric:tabular-nums}
 .acts button:hover,.hist button:hover{border-color:var(--acc)}
 .acts button.bad{color:var(--bad)}
 button:disabled{opacity:.4;cursor:default}
-.hist td{vertical-align:middle}
-.hist .fn{word-break:break-all}
+.job{padding:10px 0;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:12px}
+.job .info{flex:1;min-width:0}
+.th{width:56px;height:56px;flex:0 0 56px;border-radius:6px;background:#0d0f12;object-fit:contain;border:1px solid var(--line)}
+.cur{display:flex;gap:12px;align-items:center;margin-bottom:10px}
+.cur .th{width:72px;height:72px;flex-basis:72px}
+.job:last-child{border-bottom:0}
+.job .fn{word-break:break-word;overflow-wrap:anywhere;font-weight:500}
+.job .meta{display:flex;align-items:center;gap:4px 10px;flex-wrap:wrap;margin-top:4px;color:var(--mut);font-size:13px}
 .st-completed{color:var(--ok)}.st-cancelled,.st-error,.st-klippy_shutdown,.st-klippy_disconnect,.st-server_exit,.st-interrupted{color:var(--bad)}
 #toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#262a31;border:1px solid var(--line);padding:9px 16px;border-radius:8px;display:none}
 </style>
@@ -69,7 +75,7 @@ button:disabled{opacity:.4;cursor:default}
     <div class="card" style="margin-bottom:14px">
       <h2 data-i18n="print"></h2>
       <div class="state"><span class="dot" id="dot"></span><span id="state">-</span></div>
-      <div class="file" id="file"></div>
+      <div class="cur"><img class="th" id="cur-th" alt="" hidden><div class="file" id="file" style="margin:0"></div></div>
       <div class="bar"><div id="bar"></div></div>
       <div class="kv">
         <span class="k" data-i18n="progress"></span><span id="pct">-</span>
@@ -90,7 +96,7 @@ button:disabled{opacity:.4;cursor:default}
   </div>
   <div class="card hist" id="hist-card" style="grid-column:1/-1" hidden>
     <h2 data-i18n="history"></h2>
-    <table><tbody id="hist"></tbody></table>
+    <div id="hist"></div>
     <p class="mut" id="hist-empty" hidden data-i18n="no_history"></p>
   </div>
 </main>
@@ -120,7 +126,7 @@ $('lang').onchange=()=>{lang=$('lang').value;try{localStorage.setItem('ocwg_lang
 function hms(s){if(s==null||!isFinite(s)||s<0)return'-';s=Math.round(s);const h=Math.floor(s/3600),m=Math.floor(s%3600/60);return h?h+'h '+String(m).padStart(2,'0')+'m':m+'m '+String(s%60).padStart(2,'0')+'s'}
 function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 
-let me=null,last=null,cams=[],cam=0,camTimer=null,hist=[],curState='';
+let me=null,last=null,cams=[],cam=0,camTimer=null,hist=[],curState='',curFile=null;
 function toast(m,bad){const t=$('toast');t.textContent=m;t.style.color=bad?'var(--bad)':'';t.style.display='block';clearTimeout(t._h);t._h=setTimeout(()=>t.style.display='none',3500)}
 async function post(path,data){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(data).toString()});let j={};try{j=await r.json()}catch(e){}if(!r.ok)throw new Error(T(j.error||('error '+r.status)));return j}
 async function act(a){
@@ -139,10 +145,10 @@ function renderHist(){
   const seen=new Set();
   $('hist').innerHTML=hist.filter(j=>{if(seen.has(j.filename))return false;seen.add(j.filename);return true}).map(j=>{
     const d=new Date((j.start_time||0)*1000),ok=j.exists!==false;
-    return `<tr><td class="fn">${esc(j.filename)}${ok?'':'<br><span class="mut">'+T('missing')+'</span>'}</td>
-    <td class="mut">${d.toLocaleDateString()} ${d.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}</td>
-    <td class="t">${hms(j.print_duration)}</td><td class="st-${esc(j.status)}">${T('st_'+j.status)}</td>
-    <td class="t"><button data-f="${esc(j.filename)}" ${ok&&idle(curState)?'':'disabled'}>${T('reprint')}</button></td></tr>`}).join('');
+    return `<div class="job"><img class="th" loading="lazy" src="/api/thumb?file=${encodeURIComponent(j.filename)}" onerror="this.style.visibility='hidden'" alt=""><div class="info"><div class="fn">${esc(j.filename)}</div>
+    <div class="meta"><span>${d.toLocaleDateString()} ${d.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}</span>
+    <span>${hms(j.print_duration)}</span><span class="st-${esc(j.status)}">${T('st_'+j.status)}</span>${ok?'':'<span>· '+T('missing')+'</span>'}</div></div>
+    <button data-f="${esc(j.filename)}" ${ok&&idle(curState)?'':'disabled'}>${T('reprint')}</button></div>`}).join('');
 }
 $('hist').onclick=async e=>{const b=e.target.closest('button[data-f]');if(!b||b.disabled)return;const f=b.dataset.f;
   if(!confirm(T('confirm_reprint').replace('{f}',f)))return;
@@ -169,6 +175,7 @@ function render(d){
   if(changed){renderHist();if(idle(s))loadHist()}
   $('state').textContent=T(s);$('dot').className='dot '+s;
   $('file').textContent=ps.filename||'';
+  if((ps.filename||'')!==curFile){curFile=ps.filename||'';const im=$('cur-th');if(curFile){im.onload=()=>im.hidden=false;im.onerror=()=>im.hidden=true;im.src='/api/thumb?current=1&f='+encodeURIComponent(curFile)}else im.hidden=true}
   const prog=(ds.progress!=null?ds.progress:vs.progress)||0;
   $('bar').style.width=(prog*100).toFixed(1)+'%';
   $('pct').textContent=(prog*100).toFixed(1)+'%';

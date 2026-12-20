@@ -35,7 +35,7 @@
 #include "qrcodegen.h"
 #include "sha256.h"
 
-#define VERSION   "0.5.0"
+#define VERSION   "0.5.2"
 #define IFACE     "wg0"
 #define NET_PFX   "10.8.0."   /* phase 1: fixed /24 */
 #define MAX_PEERS 64
@@ -1558,6 +1558,7 @@ static void h_history(int fd)
 }
 
 /* reprint: only a file of the recent history, only with the printer idle */
+static int in_history(const char *mh, const char *fn);
 static void h_reprint(int fd, req_t *r)
 {
 	char fn[256], st[32], enc[800], path[900];
@@ -1570,6 +1571,22 @@ static void h_reprint(int fd, req_t *r)
 		json_msg(fd, 409, "error", "printer is busy");
 		return;
 	}
+	int found = in_history(mh, fn);
+	if (!found) { json_msg(fd, 403, "error", "file not in history"); return; }
+	url_enc(fn, enc, sizeof enc);
+	snprintf(path, sizeof path, "/printer/print/start?filename=%s", enc);
+	sb_t o = { 0 };
+	int c = http_req("POST", mh, 7125, path, &o, 65536, NULL, 0);
+	free(o.p);
+	peer_t *p = req_peer(r);
+	logm("reprint '%s' by %s (%s): %d", fn, p ? p->name : "LAN", r->ip, c);
+	if (c != 200) { json_msg(fd, 502, "error", "printer refused the print (file missing?)"); return; }
+	json_msg(fd, 200, "ok", "print started");
+}
+
+/* is fn one of the files of the recent history? */
+static int in_history(const char *mh, const char *fn)
+{
 	sb_t h = { 0 };
 	int found = 0;
 	if (http_get(mh, 7125, "/server/history/list?limit=30&order=desc", &h, 512 * 1024, NULL, 0) == 200 && h.p) {
@@ -1581,16 +1598,62 @@ static void h_reprint(int fd, req_t *r)
 		}
 	}
 	free(h.p);
-	if (!found) { json_msg(fd, 403, "error", "file not in history"); return; }
+	return found;
+}
+
+/* slicer thumbnail of a G-code: the current print (everyone) or a file of the history (operators) */
+static void h_thumb(int fd, req_t *r)
+{
+	char fn[256], enc[800], path[1200], rel[256], best[256] = "", ct[64];
+	int bestw = -1;
+	const char *mh = moon_host();
+	if (!mh) { respond(fd, 404, "text/plain", NULL, "none", 4); return; }
+
+	if (form_get(r->query, strlen(r->query), "current", fn, sizeof fn)) {
+		sb_t o = { 0 };
+		fn[0] = 0;
+		if (http_get(mh, 7125, "/printer/objects/query?print_stats=filename", &o, 16384, NULL, 0) == 200 && o.p)
+			json_str_in(o.p, o.p + o.len, "filename", fn, sizeof fn);
+		free(o.p);
+	} else {
+		peer_t *pp = req_peer(r);
+		int ok = pp ? pp->role >= ROLE_OPERATOR : (strncmp(r->ip, NET_PFX, strlen(NET_PFX)) && logged_in(r));
+		form_get(r->query, strlen(r->query), "file", fn, sizeof fn);
+		if (!ok || !fn[0] || !in_history(mh, fn)) { respond(fd, 404, "text/plain", NULL, "none", 4); return; }
+	}
+	if (!fn[0] || strstr(fn, "..")) { respond(fd, 404, "text/plain", NULL, "none", 4); return; }
+
 	url_enc(fn, enc, sizeof enc);
-	snprintf(path, sizeof path, "/printer/print/start?filename=%s", enc);
-	sb_t o = { 0 };
-	int c = http_req("POST", mh, 7125, path, &o, 65536, NULL, 0);
-	free(o.p);
-	peer_t *p = req_peer(r);
-	logm("reprint '%s' by %s (%s): %d", fn, p ? p->name : "LAN", r->ip, c);
-	if (c != 200) { json_msg(fd, 502, "error", "printer refused the print (file missing?)"); return; }
-	json_msg(fd, 200, "ok", "print started");
+	snprintf(path, sizeof path, "/server/files/metadata?filename=%s", enc);
+	sb_t m = { 0 };
+	if (http_get(mh, 7125, path, &m, 256 * 1024, NULL, 0) == 200 && m.p) {
+		/* biggest thumbnail up to 400 px: each entry has "width" and "relative_path" */
+		const char *p = m.p, *end = m.p + m.len;
+		while ((p = json_key(p, end, "relative_path"))) {
+			json_str_in(p, end, "relative_path", rel, sizeof rel);
+			int w = 0;
+			const char *k = p;
+			for (int back = 0; back < 200 && k > m.p; back++, k--)
+				if (!strncmp(k, "\"width\"", 7)) { const char *c = strchr(k + 7, ':'); if (c) w = atoi(c + 1); break; }
+			if (w <= 400 && w > bestw) { bestw = w; cpy(best, sizeof best, rel); }
+			p++;
+		}
+	}
+	free(m.p);
+	if (!best[0]) { respond(fd, 404, "text/plain", NULL, "none", 4); return; }
+
+	/* the thumbnail path is relative to the folder of the G-code */
+	char dir[256] = "", full[600], fenc[1300];
+	const char *sl = strrchr(fn, '/');
+	if (sl) { size_t l = sl - fn + 1; if (l < sizeof dir) { memcpy(dir, fn, l); dir[l] = 0; } }
+	snprintf(full, sizeof full, "%s%s", dir, best);
+	url_enc(full, fenc, sizeof fenc);
+	snprintf(path, sizeof path, "/server/files/gcodes/%s", fenc);
+	sb_t img = { 0 };
+	int code = http_get(mh, 7125, path, &img, 1024 * 1024, ct, sizeof ct);
+	if (code != 200 || !img.p) { free(img.p); respond(fd, 404, "text/plain", NULL, "none", 4); return; }
+	respond(fd, 200, ct[0] ? ct : "image/png", NULL, img.p, img.len);
+	free(img.p);
 }
 
 static void h_peer_role(int fd, req_t *r)
@@ -1645,6 +1708,7 @@ static void handle(int fd, struct sockaddr_in *peer)
 	if (get && !strcmp(r.path, "/api/me")) { h_me(fd, &r); return; }
 	if (get && !strcmp(r.path, "/api/live")) { h_live(fd); return; }
 	if (get && !strcmp(r.path, "/api/snapshot")) { h_snapshot(fd, &r); return; }
+	if (get && !strcmp(r.path, "/api/thumb")) { h_thumb(fd, &r); return; }
 	if (!strcmp(r.path, "/api/act") || !strcmp(r.path, "/api/history") || !strcmp(r.path, "/api/reprint")) {
 		/* operators and up; from the LAN (not VPN) only with the admin login */
 		int ok = req_peer(&r) ? req_role(&r) >= ROLE_OPERATOR : logged_in(&r);

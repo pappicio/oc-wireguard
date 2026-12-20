@@ -22,3 +22,19 @@ Copy the 8 kernel modules into `modules/` (see modules/README.md) and `oc_navi.p
 
 The VPN gives access to 10.8.0.1 (the printer). Roles, spectator page, LAN access and
 tunneled mode come in the next phases.
+
+## User roles (0.5.0)
+
+Each VPN user has a role:
+
+- **Viewer**: live page only (camera, print status, temperatures), port 8792
+- **Operator**: live page + pause / resume / cancel and reprint from the print history.
+  The actions go through the daemon (only these, never raw G-code); reprint only of a file of the
+  recent history and only with the printer idle. Port 8792 only.
+- **Full control**: + Mainsail (80) and Moonraker (7125), on the Creator and on the SBC in tunneled mode
+- **Admin**: everything, the management page included (users, QR codes, settings)
+
+Ports are enforced with iptables on wg0 (chains OCWG_IN / OCWG_FWD; iptables from Entware, installed
+by install.sh if missing). Optional modules `nf_reject_ipv4.ko` + `ipt_REJECT.ko` in `modules/`:
+forbidden ports are refused at once instead of timing out. `/live` = live page, `/admin` = management.
+In tunneled mode live data, camera list and actions use the Moonraker of the SBC.

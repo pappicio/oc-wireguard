@@ -5,6 +5,14 @@ PLUGIN_DIR="${OC_PLUGIN_DIR:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}"
 
 pkill -f "scripts/oc-wireguard" 2>/dev/null || true
 ip link del wg0 2>/dev/null || true
+# user-role firewall chains
+for IPT in /opt/sbin/iptables /usr/sbin/iptables /sbin/iptables; do
+    [ -x "$IPT" ] || continue
+    "$IPT" -D INPUT -i wg0 -j OCWG_IN 2>/dev/null || true
+    "$IPT" -D FORWARD -i wg0 -j OCWG_FWD 2>/dev/null || true
+    for c in OCWG_IN OCWG_FWD; do "$IPT" -F "$c" 2>/dev/null; "$IPT" -X "$c" 2>/dev/null; done
+    break
+done
 
 if [ -x "$PYTHON" ] && [ -f "$PLUGIN_DIR/scripts/oc_navi.py" ]; then
     OC_NAVI_HOST="$(soc_ip)" "$PYTHON" -I "$PLUGIN_DIR/scripts/oc_navi.py" remove "OC WireGuard" 8792 "/" "$ICON" 93 ||

@@ -7,6 +7,7 @@
 <style>
 :root{--bg:#121417;--card:#1c1f24;--line:#2c3038;--tx:#e6e8eb;--mut:#8b929c;--acc:#3fa7ff;--ok:#3ecf8e;--bad:#ff5d5d;--warn:#ffb84d}
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 body{margin:0;font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--tx)}
 header{display:flex;align-items:center;gap:12px;padding:14px 20px;border-bottom:1px solid var(--line)}
 header h1{font-size:17px;margin:0;font-weight:600}
@@ -65,6 +66,7 @@ code{background:#111317;padding:1px 5px;border-radius:4px;font-size:12px}
   <h1>OC WireGuard</h1><span class="badge" id="mode"></span><span class="mut" id="ver"></span>
   <span class="sp"></span>
   <select id="lang"><option value="auto">Auto</option><option value="it">Italiano</option><option value="en">English</option></select>
+  <a class="btn" id="b-live" href="/live" target="_blank" rel="noopener" style="border:1px solid var(--line);color:var(--tx)"><span data-i18n="live"></span></a>
   <a class="btn pri" id="b-mainsail" target="_blank" rel="noopener" href="#"><span data-i18n="open_mainsail"></span></a>
   <span class="mut" id="who"></span>
   <button id="b-logout" data-i18n="logout"></button>
@@ -92,6 +94,8 @@ code{background:#111317;padding:1px 5px;border-radius:4px;font-size:12px}
     </div>
     <p class="warn" id="s-epwarn" data-i18n="ep_warn" hidden></p>
     <p class="err" id="s-err"></p>
+    <p id="s-fw"></p>
+    <p class="mut" data-i18n="roles_help"></p>
 
   </div>
 
@@ -99,10 +103,11 @@ code{background:#111317;padding:1px 5px;border-radius:4px;font-size:12px}
     <h2 data-i18n="users"></h2>
     <div class="row" style="margin-bottom:12px">
       <div><label data-i18n="new_user"></label><input id="p-name" type="text" maxlength="32"></div>
+      <div style="flex:0 0 160px"><label data-i18n="role"></label><select id="p-role" style="width:100%"><option value="viewer"></option><option value="operator"></option><option value="full"></option><option value="admin"></option></select></div>
       <button class="pri" id="b-add" data-i18n="add"></button>
     </div>
     <table>
-      <thead><tr><th data-i18n="name"></th><th data-i18n="vpn_ip"></th><th data-i18n="last_seen"></th><th data-i18n="traffic"></th><th></th></tr></thead>
+      <thead><tr><th data-i18n="name"></th><th data-i18n="role"></th><th data-i18n="vpn_ip"></th><th data-i18n="last_seen"></th><th data-i18n="traffic"></th><th></th></tr></thead>
       <tbody id="p-list"></tbody>
     </table>
     <p class="mut" id="p-empty" data-i18n="no_users"></p>
@@ -152,10 +157,10 @@ const L={
 it:{user:'Utente',password:'Password',repeat_pw:'Ripeti password',login:'Accesso',enter:'Entra',
 setup_title:"Primo avvio: crea l'admin",setup_hint:'Scegli utente e password per gestire la VPN.',create_admin:'Crea admin',
 pw_mismatch:'Le password non coincidono',sbc_host:'IP SBC (Raspberry), vuoto = nessuna SBC',howto:'Da fare una volta',howto_static:'Obbligatorio: IP statico (o DHCP riservato sul router) sia sulla Creator 5 (SoC) sia sulla SBC (Raspberry). Se cambiano, reimpostali qui sotto e reinstalla il plugin.',howto_pf:'Sul router apri la porta UDP (port forward da WAN) verso l\'IP SoC:',howto_ep:'In Impostazioni metti come Endpoint (obbligatorio) il tuo IP pubblico, o un servizio DDNS se l\'IP pubblico cambia; poi crea gli utenti e scansiona i QR.',soc_ip:'IP SoC (Creator 5)',ip_note:'IP SoC e IP SBC finiscono nei QR: dal telefono li apri con gli stessi indirizzi di casa. Se IP SBC è vuoto e opencreatorsbc.local risponde, viene compilato da solo.',not_found:'non trovata',open_mainsail:'Apri Mainsail',sbc_changed:'IP SBC cambiato: rifai i QR per raggiungerla dalla VPN.',
-'invalid SBC IP':'IP SBC non valido','set the public endpoint first':'Prima metti l\'Endpoint pubblico','endpoint required (public IP or DDNS)':'Endpoint obbligatorio (IP pubblico o DDNS)','invalid SoC IP':'IP SoC non valido',logout:'Esci',status:'Stato',vpn:'VPN',udp_port:'Porta UDP',ep_in_qr:'Endpoint nei QR',
+'invalid SBC IP':'IP SBC non valido','invalid role':'Ruolo non valido','forbidden':'Non permesso','set the public endpoint first':'Prima metti l\'Endpoint pubblico','endpoint required (public IP or DDNS)':'Endpoint obbligatorio (IP pubblico o DDNS)','invalid SoC IP':'IP SoC non valido',logout:'Esci',status:'Stato',vpn:'VPN',udp_port:'Porta UDP',ep_in_qr:'Endpoint nei QR',
 vpn_net:'Rete VPN',ram_mod:'RAM moduli kernel',ram_dae:'RAM demone',ram_avl:'RAM libera stampante',
 ep_warn:'Manca l\'Endpoint: in Impostazioni metti il tuo IP pubblico o un servizio DDNS (es. myhome.duckdns.org). Finché manca, i QR non si possono creare.',need_ep:'Prima metti l\'Endpoint (IP pubblico o DDNS) in Impostazioni',
-users:'Utenti',new_user:'Nome nuovo utente (es. Tel Pappicio)',add:'Aggiungi',name:'Nome',vpn_ip:'IP VPN',last_seen:'Ultimo contatto',traffic:'Traffico',
+users:'Utenti',role:'Ruolo',r_viewer:'Spettatore',r_operator:'Operatore',r_full:'Controllo completo',r_admin:'Admin',live:'Pagina live',fw_on:'Firewall attivo: i ruoli vengono applicati.',fw_off:'Firewall NON attivo: i ruoli non vengono applicati',roles_help:'Spettatore: solo la pagina live (camera e stampa). Operatore: in più pausa, riprendi, annulla e ristampa dallo storico, sempre dalla pagina live. Controllo completo: in più Mainsail. Admin: tutto, compresa questa pagina (utenti e QR). Vale sia in SoC sia in tunneled.',role_set:'Ruolo aggiornato',new_user:'Nome nuovo utente (es. Tel Pappicio)',add:'Aggiungi',name:'Nome',vpn_ip:'IP VPN',last_seen:'Ultimo contatto',traffic:'Traffico',
 no_users:"Nessun utente. Aggiungine uno e scansiona il QR con l'app WireGuard.",settings:'Impostazioni',listen_port:'Porta UDP in ascolto',
 pub_ep:'Endpoint pubblico: IP o DDNS (obbligatorio)',client_dns:'DNS per i client (opzionale)',vpn_on:'VPN attiva',apply:'Applica',
 settings_note:"Se cambi porta o endpoint, i QR già scansionati vanno rifatti. Se spegni la VPN mentre ci sei collegato da fuori, perdi l'accesso.",
@@ -176,7 +181,7 @@ setup_title:'First start: create the admin',setup_hint:'Choose user and password
 pw_mismatch:'Passwords do not match',sbc_host:'SBC IP (Raspberry), empty = no SBC',howto:'To do once',howto_static:'Mandatory: static IP (or DHCP reservation on the router) on both the Creator 5 (SoC) and the SBC (Raspberry). If they change, set them again below and reinstall the plugin.',howto_pf:'On the router open the UDP port (port forward from WAN) to the SoC IP:',howto_ep:'In Settings set the Endpoint (required): your public IP, or a DDNS service if your public IP changes; then create users and scan the QR codes.',soc_ip:'SoC IP (Creator 5)',ip_note:'SoC IP and SBC IP go into the QR codes: from the phone you open them with the same home addresses. If SBC IP is empty and opencreatorsbc.local answers, it is filled in automatically.',not_found:'not found',open_mainsail:'Open Mainsail',logout:'Log out',status:'Status',vpn:'VPN',udp_port:'UDP port',ep_in_qr:'Endpoint in QR codes',
 vpn_net:'VPN network',ram_mod:'Kernel modules RAM',ram_dae:'Daemon RAM',ram_avl:'Printer free RAM',
 ep_warn:'Endpoint missing: in Settings set your public IP or a DDNS service (e.g. myhome.duckdns.org). Until then QR codes cannot be created.',need_ep:'First set the Endpoint (public IP or DDNS) in Settings',
-users:'Users',new_user:'New user name (e.g. Phone Pappicio)',add:'Add',name:'Name',vpn_ip:'VPN IP',last_seen:'Last contact',traffic:'Traffic',
+users:'Users',role:'Role',r_viewer:'Viewer',r_operator:'Operator',r_full:'Full control',r_admin:'Admin',live:'Live page',fw_on:'Firewall on: roles are enforced.',fw_off:'Firewall NOT active: roles are not enforced',roles_help:'Viewer: live page only (camera and print). Operator: also pause, resume, cancel and reprint from the history, from the live page. Full control: also Mainsail. Admin: everything, this page included (users and QR codes). Same in SoC and tunneled mode.',role_set:'Role updated',new_user:'New user name (e.g. Phone Pappicio)',add:'Add',name:'Name',vpn_ip:'VPN IP',last_seen:'Last contact',traffic:'Traffic',
 no_users:'No users. Add one and scan the QR code with the WireGuard app.',settings:'Settings',listen_port:'UDP listen port',
 pub_ep:'Public endpoint: IP or DDNS (required)',client_dns:'DNS for clients (optional)',vpn_on:'VPN enabled',apply:'Apply',
 settings_note:'If you change port or endpoint, QR codes already scanned must be redone. If you turn the VPN off while connected from outside, you lose access.',
@@ -189,7 +194,7 @@ applied:'Applied',creds_updated:'Credentials updated'}
 let lang='auto';try{lang=localStorage.getItem('ocwg_lang')||'auto'}catch(e){}
 function curLang(){if(lang!=='auto')return lang;return (navigator.language||'en').toLowerCase().startsWith('it')?'it':'en'}
 function T(k){const d=L[curLang()];return (d&&d[k])||L.en[k]||k}
-function applyLang(){document.documentElement.lang=curLang();document.querySelectorAll('[data-i18n]').forEach(e=>e.innerHTML=T(e.dataset.i18n));$('lang').value=lang}
+function applyLang(){document.querySelectorAll('#p-role option').forEach(o=>o.textContent=T('r_'+o.value));document.documentElement.lang=curLang();document.querySelectorAll('[data-i18n]').forEach(e=>e.innerHTML=T(e.dataset.i18n));$('lang').value=lang}
 
 let st=null,setupMode=false,curId=0,timer=null;
 
@@ -250,11 +255,13 @@ async function refresh(){
   $('s-ravl').textContent=s.ram.avail_kb>=0?fmtB(s.ram.avail_kb*1024):'-';
   $('s-epwarn').hidden=!!s.endpoint;
   $('s-err').textContent=s.error||'';
+  $('s-fw').innerHTML=s.firewall?'<span style="color:var(--ok)">'+T('fw_on')+'</span>':'<span class="err">'+T('fw_off')+(s.fw_msg?': '+esc(s.fw_msg):'')+'</span>';
   if(first){$('c-sbc').value=s.sbc_host;$('c-soc').value=s.soc_ip;$('c-soc').placeholder=s.lan_ip;$('c-port').value=s.port;$('c-ep').value=s.endpoint;$('c-dns').value=s.dns;$('c-en').checked=s.enabled;$('a-user').value=s.admin_user}
   $('p-empty').hidden=s.peers.length>0;
+  const ae=document.activeElement;if(ae&&ae.closest&&ae.closest('#p-list select'))return; /* don't close an open role menu */
   $('p-list').innerHTML=s.peers.map(p=>{
     const live=p.handshake&&s.now-p.handshake<180;
-    return `<tr><td><span class="dot ${live?'on':''}"></span>${esc(p.name)}</td><td>${p.ip}</td>
+    return `<tr><td><span class="dot ${live?'on':''}"></span>${esc(p.name)}</td><td><select class="rsel" data-role="${p.id}">${['viewer','operator','full','admin'].map(r=>`<option value="${r}" ${p.role===r?'selected':''}>${T('r_'+r)}</option>`).join('')}</select></td><td>${p.ip}</td>
     <td>${ago(p.handshake,s.now)}${p.endpoint?'<br><span class="mut">'+esc(p.endpoint)+'</span>':''}</td>
     <td>↓${fmtB(p.rx)} ↑${fmtB(p.tx)}</td>
     <td><div class="acts"><button data-qr="${p.id}">QR</button><button data-dl="${p.id}">.conf</button><button class="del" data-del="${p.id}">${T('del')}</button></div></td></tr>`}).join('');
@@ -277,9 +284,10 @@ $('m-dl').onclick=()=>location.href='/api/peer/conf?id='+curId;
 
 $('b-add').onclick=async()=>{
   const n=$('p-name').value.trim();if(!n){toast(T('write_name'),1);return}
-  try{const r=await api('/api/peer/add',{name:n});$('p-name').value='';await refresh();const p=st.peers.find(x=>x.id==r.id);if(p)openQR(p)}
+  try{const r=await api('/api/peer/add',{name:n,role:$('p-role').value});$('p-name').value='';await refresh();const p=st.peers.find(x=>x.id==r.id);if(p)openQR(p)}
   catch(e){toast(e.message,1)}
 };
+$('p-list').onchange=async e=>{const sel=e.target.closest('select[data-role]');if(!sel)return;try{await api('/api/peer/role',{id:sel.dataset.role,role:sel.value});toast(T('role_set'));refresh()}catch(err){toast(err.message,1);refresh()}};
 $('p-name').onkeydown=e=>{if(e.key==='Enter')$('b-add').click()};
 
 $('b-save').onclick=async()=>{

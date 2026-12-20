@@ -25,6 +25,9 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
+#include <sys/wait.h>
+#include <poll.h>
+#include <netdb.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -32,7 +35,7 @@
 #include "qrcodegen.h"
 #include "sha256.h"
 
-#define VERSION   "0.3.8"
+#define VERSION   "0.5.0"
 #define IFACE     "wg0"
 #define NET_PFX   "10.8.0."   /* phase 1: fixed /24 */
 #define MAX_PEERS 64
@@ -48,7 +51,19 @@ typedef struct {
 	char pub[45];
 	char priv[45];      /* client key, kept so the QR can be shown again */
 	long created;
+	int  role;          /* ROLE_VIEWER .. ROLE_ADMIN */
 } peer_t;
+
+/* viewer: live page; operator: + pause/resume/cancel and reprint from history;
+ * full: + Mainsail/Moonraker; admin: + management page (users, QR, settings) */
+enum { ROLE_VIEWER = 0, ROLE_OPERATOR = 1, ROLE_FULL = 2, ROLE_ADMIN = 3, ROLE_N = 4 };
+static const char *role_name[] = { "viewer", "operator", "full", "admin" };
+
+static int role_from(const char *s)
+{
+	for (int i = 0; i < ROLE_N; i++) if (!strcmp(s, role_name[i])) return i;
+	return -1;
+}
 
 static struct {
 	int  port;          /* UDP listen port */
@@ -244,8 +259,8 @@ static void save_peers(void)
 	sb_t b = { 0 };
 	sb_add(&b, "", 0);
 	for (int i = 0; i < npeers; i++)
-		sb_printf(&b, "%d|%s|%s|%s|%ld\n", peers[i].id, peers[i].name,
-			  peers[i].pub, peers[i].priv, peers[i].created);
+		sb_printf(&b, "%d|%s|%s|%s|%ld|%s\n", peers[i].id, peers[i].name,
+			  peers[i].pub, peers[i].priv, peers[i].created, role_name[peers[i].role]);
 	if (write_file_atomic("peers", b.p ? b.p : "") < 0) seterr("cannot save peers: %s", strerror(errno));
 	free(b.p);
 }
@@ -297,10 +312,10 @@ static void load_config(void)
 	if (!f) return;
 	while (npeers < MAX_PEERS && fgets(line, sizeof line, f)) {
 		line[strcspn(line, "\r\n")] = 0;
-		char *fld[5];
+		char *fld[6];
 		int n = 0;
 		char *s = line, *t;
-		while (n < 5 && (t = strsep(&s, "|"))) fld[n++] = t;
+		while (n < 6 && (t = strsep(&s, "|"))) fld[n++] = t;
 		if (n < 5) continue;
 		peer_t *pe = &peers[npeers];
 		pe->id = atoi(fld[0]);
@@ -309,6 +324,11 @@ static void load_config(void)
 		cpy(pe->pub, sizeof pe->pub, fld[2]);
 		cpy(pe->priv, sizeof pe->priv, fld[3]);
 		pe->created = atol(fld[4]);
+		/* role by name; 0.4.0 stored numbers (0 viewer, 1 operator, 2 admin);
+		 * users made before roles keep full access */
+		if (n < 6 || !fld[5][0]) pe->role = ROLE_ADMIN;
+		else if (isdigit((unsigned char)fld[5][0])) { int v = atoi(fld[5]); pe->role = v == 2 ? ROLE_ADMIN : v == 1 ? ROLE_OPERATOR : ROLE_VIEWER; }
+		else { pe->role = role_from(fld[5]); if (pe->role < 0) pe->role = ROLE_VIEWER; }
 		npeers++;
 	}
 	fclose(f);
@@ -328,6 +348,12 @@ static const char *modules[][2] = {
 	{ "wireguard",               "wireguard" },
 };
 
+/* optional: REJECT target, so a forbidden port is refused at once instead of timing out */
+static const char *opt_modules[][2] = {
+	{ "nf_reject_ipv4",          "nf_reject_ipv4" },
+	{ "ipt_REJECT",              "ipt_REJECT" },
+};
+
 static int load_modules(void)
 {
 	char p[400];
@@ -345,6 +371,18 @@ static int load_modules(void)
 			return -1;
 		}
 		logm("loaded %s.ko", modules[i][0]);
+	}
+	for (size_t i = 0; i < sizeof opt_modules / sizeof opt_modules[0]; i++) {
+		snprintf(p, sizeof p, "/sys/module/%s", opt_modules[i][1]);
+		if (access(p, F_OK) == 0) continue;
+		snprintf(p, sizeof p, "%s/%s.ko", mod_dir, opt_modules[i][0]);
+		int fd = open(p, O_RDONLY | O_CLOEXEC);
+		if (fd < 0) break;
+		long r = syscall(SYS_finit_module, fd, "", 0);
+		int e = errno;
+		close(fd);
+		if (r != 0 && e != EEXIST) { logm("optional %s.ko not loaded: %s", opt_modules[i][0], strerror(e)); break; }
+		logm("loaded %s.ko", opt_modules[i][0]);
 	}
 	return 0;
 }
@@ -376,6 +414,7 @@ static int set_if_addr(void)
 	return rc;
 }
 
+static void apply_firewall(void);
 static int apply_device(void)
 {
 	wg_device dev;
@@ -418,6 +457,7 @@ static int apply_device(void)
 	if (r < 0) { seterr("wg_set_device: %s", strerror(-r)); return -1; }
 	if (set_if_addr() < 0) return -1;
 	ip_forward_on(); /* lets VPN clients reach the SBC in tunneled mode */
+	apply_firewall();
 	last_error[0] = 0;
 	return 0;
 }
@@ -522,6 +562,226 @@ static void ip_forward_on(void)
 {
 	int fd = open("/proc/sys/net/ipv4/ip_forward", O_WRONLY | O_CLOEXEC);
 	if (fd >= 0) { if (write(fd, "1", 1) < 0) {} close(fd); }
+}
+
+
+/* -------------------------------------------------------------- firewall */
+
+/* Roles are enforced with iptables on traffic coming in from wg0 only:
+ *   viewer   -> this page (8792)
+ *   operator -> + Mainsail (80) and Moonraker (7125), on the Creator and the SBC
+ *   admin    -> everything
+ * Own chains OCWG_IN (INPUT) and OCWG_FWD (FORWARD); nothing else is touched. */
+static const char *ipt_bin;
+static int  fw_ok;
+static char fw_msg[160];
+
+static const char *find_iptables(void)
+{
+	static const char *c[] = { "/opt/sbin/iptables", "/usr/sbin/iptables", "/sbin/iptables", "/opt/bin/iptables", NULL };
+	for (int i = 0; c[i]; i++) if (access(c[i], X_OK) == 0) return c[i];
+	return NULL;
+}
+
+static int ipt(const char *a0, ...)
+{
+	const char *argv[24];
+	int n = 0;
+	va_list ap;
+	if (!ipt_bin) return -1;
+	argv[n++] = ipt_bin;
+	argv[n++] = "-w";
+	argv[n++] = a0;
+	va_start(ap, a0);
+	const char *x;
+	while (n < 23 && (x = va_arg(ap, const char *))) argv[n++] = x;
+	va_end(ap);
+	argv[n] = NULL;
+	pid_t pid = fork();
+	if (pid < 0) return -1;
+	if (pid == 0) {
+		int dn = open("/dev/null", O_RDWR);
+		if (dn >= 0) { dup2(dn, 1); dup2(dn, 2); }
+		execv(ipt_bin, (char **)argv);
+		_exit(127);
+	}
+	int st;
+	while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+	return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
+/* old iptables builds don't know -w: retry without it */
+static int ipt_nowait;
+#define IPT(...) (ipt_nowait ? ipt_plain(__VA_ARGS__, NULL) : ipt(__VA_ARGS__, NULL))
+static int ipt_plain(const char *a0, ...)
+{
+	const char *argv[24];
+	int n = 0;
+	va_list ap;
+	argv[n++] = ipt_bin;
+	argv[n++] = a0;
+	va_start(ap, a0);
+	const char *x;
+	while (n < 23 && (x = va_arg(ap, const char *))) argv[n++] = x;
+	va_end(ap);
+	argv[n] = NULL;
+	pid_t pid = fork();
+	if (pid < 0) return -1;
+	if (pid == 0) {
+		int dn = open("/dev/null", O_RDWR);
+		if (dn >= 0) { dup2(dn, 1); dup2(dn, 2); }
+		execv(ipt_bin, (char **)argv);
+		_exit(127);
+	}
+	int st;
+	while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+	return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
+static void fw_fail(const char *what)
+{
+	fw_ok = 0;
+	snprintf(fw_msg, sizeof fw_msg, "%s", what);
+	logm("firewall: %s", what);
+}
+
+static const char *sbc_addr(int force);
+
+static void apply_firewall(void)
+{
+	char ip[24];
+	static const char *op_ports[] = { "80", "7125", "8792" }; /* "full" role */
+	const char *sbc = sbc_addr(0);
+
+	if (!ipt_bin) ipt_bin = find_iptables();
+	if (!ipt_bin) { fw_fail("iptables missing (opkg install iptables)"); return; }
+	if (ipt("-L", "INPUT", "-n", NULL) != 0) {
+		ipt_nowait = 1;
+		if (IPT("-L", "INPUT", "-n") != 0) { fw_fail("iptables does not work"); return; }
+	}
+	IPT("-N", "OCWG_IN");
+	IPT("-N", "OCWG_FWD");
+	if (IPT("-F", "OCWG_IN") != 0 || IPT("-F", "OCWG_FWD") != 0) { fw_fail("cannot create chains"); return; }
+
+	int bad = 0;
+	bad |= IPT("-A", "OCWG_IN", "-p", "icmp", "-j", "ACCEPT") != 0;
+	for (int i = 0; i < npeers; i++) {
+		snprintf(ip, sizeof ip, NET_PFX "%d", peers[i].id);
+		if (peers[i].role == ROLE_ADMIN) {
+			bad |= IPT("-A", "OCWG_IN", "-s", ip, "-j", "ACCEPT") != 0;
+			bad |= IPT("-A", "OCWG_FWD", "-s", ip, "-j", "ACCEPT") != 0;
+			continue;
+		}
+		int np = peers[i].role == ROLE_FULL ? 3 : 0;
+		bad |= IPT("-A", "OCWG_IN", "-s", ip, "-p", "tcp", "--dport", "8792", "-j", "ACCEPT") != 0;
+		for (int k = 0; k < np; k++) {
+			if (!strcmp(op_ports[k], "8792")) continue;
+			bad |= IPT("-A", "OCWG_IN", "-s", ip, "-p", "tcp", "--dport", op_ports[k], "-j", "ACCEPT") != 0;
+			if (sbc[0])
+				bad |= IPT("-A", "OCWG_FWD", "-s", ip, "-d", sbc, "-p", "tcp", "--dport", op_ports[k], "-j", "ACCEPT") != 0;
+		}
+	}
+	const char *deny = "DROP";
+	{
+		FILE *t = fopen("/proc/net/ip_tables_targets", "r");
+		char l[64];
+		if (t) { while (fgets(l, sizeof l, t)) if (!strncmp(l, "REJECT", 6)) deny = "REJECT"; fclose(t); }
+	}
+	bad |= IPT("-A", "OCWG_IN", "-j", deny) != 0;
+	bad |= IPT("-A", "OCWG_FWD", "-j", deny) != 0;
+	if (IPT("-C", "INPUT", "-i", IFACE, "-j", "OCWG_IN") != 0)
+		bad |= IPT("-I", "INPUT", "1", "-i", IFACE, "-j", "OCWG_IN") != 0;
+	if (IPT("-C", "FORWARD", "-i", IFACE, "-j", "OCWG_FWD") != 0)
+		bad |= IPT("-I", "FORWARD", "1", "-i", IFACE, "-j", "OCWG_FWD") != 0;
+	if (bad) { fw_fail("some rules were refused (see log)"); return; }
+	if (!fw_ok) logm("firewall on (%s)", ipt_bin);
+	fw_ok = 1;
+	fw_msg[0] = 0;
+}
+
+/* periodic check: the hooks may be flushed by other software */
+static void check_firewall(void)
+{
+	if (!ipt_bin || !fw_ok) { apply_firewall(); return; }
+	if (IPT("-C", "INPUT", "-i", IFACE, "-j", "OCWG_IN") != 0 ||
+	    IPT("-C", "FORWARD", "-i", IFACE, "-j", "OCWG_FWD") != 0) {
+		logm("firewall hooks missing, re-applying");
+		fw_ok = 0;
+		apply_firewall();
+	}
+}
+
+/* ----------------------------------------------------------- http client */
+
+/* GET http://host:port/path (HTTP/1.0, no chunks). Returns status, body in out. */
+static int http_req(const char *method, const char *host, int port, const char *path, sb_t *out, size_t maxlen, char *ctype, size_t ctn);
+static int http_get(const char *host, int port, const char *path, sb_t *out, size_t maxlen, char *ctype, size_t ctn)
+{
+	return http_req("GET", host, port, path, out, maxlen, ctype, ctn);
+}
+
+static int http_req(const char *method, const char *host, int port, const char *path, sb_t *out, size_t maxlen, char *ctype, size_t ctn)
+{
+	struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(port) };
+	if (inet_pton(AF_INET, host, &a.sin_addr) != 1) return -1;
+	int s = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	if (s < 0) return -1;
+	struct timeval tv = { 3, 0 };
+	setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+	setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+	if (connect(s, (struct sockaddr *)&a, sizeof a) < 0) { close(s); return -1; }
+	char req[1400];
+	int n = snprintf(req, sizeof req, "%s %s HTTP/1.0\r\nHost: %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", method, path, host);
+	if (n >= (int)sizeof req) { close(s); return -1; }
+	if (send(s, req, n, MSG_NOSIGNAL) != n) { close(s); return -1; }
+	sb_t raw = { 0 };
+	char buf[8192];
+	ssize_t r;
+	while ((r = recv(s, buf, sizeof buf, 0)) > 0) {
+		sb_add(&raw, buf, r);
+		if (raw.len > maxlen + 4096) break;
+	}
+	close(s);
+	if (!raw.p) return -1;
+	char *he = strstr(raw.p, "\r\n\r\n");
+	int code = -1;
+	if (he && sscanf(raw.p, "HTTP/%*s %d", &code) == 1) {
+		*he = 0;
+		if (ctype) {
+			ctype[0] = 0;
+			char *c = strcasestr(raw.p, "\r\nContent-Type:");
+			if (c) {
+				c += 15;
+				while (*c == ' ') c++;
+				size_t l = strcspn(c, "\r\n;");
+				if (l >= ctn) l = ctn - 1;
+				memcpy(ctype, c, l);
+				ctype[l] = 0;
+			}
+		}
+		size_t off = he + 4 - raw.p;
+		sb_add(out, raw.p + off, raw.len - off);
+	}
+	free(raw.p);
+	return code;
+}
+
+/* split http://host[:port]/path (host must be an IPv4) */
+static int split_url(const char *url, const char *defhost, char *host, size_t hn, int *port, char *path, size_t pn)
+{
+	*port = 80;
+	if (url[0] == '/') { cpy(host, hn, defhost); cpy(path, pn, url); return 0; }
+	if (strncmp(url, "http://", 7)) return -1;
+	const char *h = url + 7, *sl = strchr(h, '/');
+	size_t hl = sl ? (size_t)(sl - h) : strlen(h);
+	char hp[128];
+	if (hl >= sizeof hp) return -1;
+	memcpy(hp, h, hl); hp[hl] = 0;
+	char *c = strchr(hp, ':');
+	if (c) { *c = 0; *port = atoi(c + 1); }
+	cpy(host, hn, hp);
+	cpy(path, pn, sl ? sl : "/");
+	return 0;
 }
 
 /* ---------------------------------------------------------------- helpers */
@@ -804,21 +1064,6 @@ static void login_ok(int fd)
 
 /* ---------------------------------------------------------------- handlers */
 
-static void h_static(int fd)
-{
-	char p[300];
-	snprintf(p, sizeof p, "%s/index.html", web_dir);
-	FILE *f = fopen(p, "rb");
-	if (!f) { respond(fd, 404, "text/plain", NULL, "index.html missing", 18); return; }
-	sb_t b = { 0 };
-	char buf[4096];
-	size_t n;
-	while ((n = fread(buf, 1, sizeof buf, f)) > 0) sb_add(&b, buf, n);
-	fclose(f);
-	respond(fd, 200, "text/html; charset=utf-8", NULL, b.p ? b.p : "", b.len);
-	free(b.p);
-}
-
 static void h_whoami(int fd, req_t *r)
 {
 	sb_t b = { 0 };
@@ -915,6 +1160,8 @@ static void h_status(int fd)
 	sb_add(&b, ",\"pubkey\":", 10); sb_json_str(&b, pub);
 	sb_add(&b, ",\"admin_user\":", 14); sb_json_str(&b, cfg.admin_user);
 	sb_add(&b, ",\"error\":", 9); sb_json_str(&b, last_error);
+	sb_printf(&b, ",\"firewall\":%s", fw_ok ? "true" : "false");
+	sb_add(&b, ",\"fw_msg\":", 10); sb_json_str(&b, fw_msg);
 	sb_printf(&b, ",\"net\":\"" NET_PFX "0/24\",\"ram\":{\"modules\":%ld,\"daemon_kb\":%ld,\"avail_kb\":%ld},",
 		  modules_bytes(), read_kb("/proc/self/status", "VmRSS:"), read_kb("/proc/meminfo", "MemAvailable:"));
 	sb_add(&b, "\"peers\":[", 9);
@@ -941,6 +1188,7 @@ static void h_status(int fd)
 		}
 		sb_printf(&b, "%s{\"id\":%d,\"ip\":\"" NET_PFX "%d\",\"name\":", i ? "," : "", p->id, p->id);
 		sb_json_str(&b, p->name);
+		sb_printf(&b, ",\"role\":\"%s\"", role_name[p->role]);
 		sb_printf(&b, ",\"created\":%ld,\"handshake\":%ld,\"rx\":%llu,\"tx\":%llu,\"endpoint\":",
 			  p->created, hs, rx, tx);
 		sb_json_str(&b, epst);
@@ -976,6 +1224,7 @@ static void h_settings(int fd, req_t *r)
 	cpy(cfg.soc_ip, sizeof cfg.soc_ip, soc);
 	cpy(cfg.sbc_host, sizeof cfg.sbc_host, sbc);
 	sbc_addr(1);
+	apply_firewall();
 	cfg.enabled = !strcmp(en, "1");
 	save_config();
 	if (apply_device() < 0) { json_msg(fd, 500, "error", last_error); return; }
@@ -1006,6 +1255,12 @@ static void h_peer_add(int fd, req_t *r)
 	wg_key_to_base64(s, k);  cpy(p->priv, sizeof p->priv, s);
 	wg_key_to_base64(s, pk); cpy(p->pub, sizeof p->pub, s);
 	p->created = time(NULL);
+	{
+		char rs[16];
+		form_get(r->body, r->body_len, "role", rs, sizeof rs);
+		p->role = role_from(rs);
+		if (p->role < 0) p->role = ROLE_VIEWER;
+	}
 	npeers++;
 	save_peers();
 	apply_device();
@@ -1083,6 +1338,292 @@ static void h_peer_qr(int fd, req_t *r)
 	free(svg.p);
 }
 
+
+/* -------------------------------------------------------- live (viewers) */
+
+/* who is asking: a VPN user by its fixed address, otherwise someone on the LAN */
+static peer_t *req_peer(const req_t *r)
+{
+	if (strncmp(r->ip, NET_PFX, strlen(NET_PFX))) return NULL;
+	return find_peer(atoi(r->ip + strlen(NET_PFX)));
+}
+
+/* "admin" also for the LAN: the management page still needs the login */
+static int req_role(const req_t *r)
+{
+	if (strncmp(r->ip, NET_PFX, strlen(NET_PFX))) return ROLE_ADMIN;
+	peer_t *p = req_peer(r);
+	return p ? p->role : ROLE_VIEWER;
+}
+
+/* Moonraker in use: the Creator in SoC mode, the SBC in tunneled mode */
+static const char *moon_host(void)
+{
+	if (!strcmp(oc_mode(), "tunneled")) {
+		const char *s = sbc_addr(0);
+		return s[0] ? s : NULL;
+	}
+	return "127.0.0.1";
+}
+
+static void h_me(int fd, req_t *r)
+{
+	peer_t *p = req_peer(r);
+	char lip[48];
+	soc_addr(lip, sizeof lip);
+	const char *mh = moon_host();
+	sb_t b = { 0 };
+	sb_printf(&b, "{\"version\":\"" VERSION "\",\"mode\":\"%s\",\"role\":\"%s\",\"vpn\":%s,\"name\":",
+		  oc_mode(), role_name[req_role(r)], p ? "true" : "false");
+	sb_json_str(&b, p ? p->name : "");
+	/* Mainsail link for operators/admins: Creator in SoC, SBC in tunneled */
+	sb_add(&b, ",\"mainsail\":", 12);
+	char ms[80] = "";
+	if (mh && strcmp(mh, "127.0.0.1")) snprintf(ms, sizeof ms, "http://%s/", mh);
+	else if (lip[0]) snprintf(ms, sizeof ms, "http://%s/", lip);
+	sb_json_str(&b, req_role(r) >= ROLE_FULL ? ms : "");
+	/* actions: VPN operators and up; on the LAN only with the admin login */
+	int can = p ? p->role >= ROLE_OPERATOR : (strncmp(r->ip, NET_PFX, strlen(NET_PFX)) && logged_in(r));
+	sb_printf(&b, ",\"can_act\":%s}", can ? "true" : "false");
+	respond_json(fd, 200, &b);
+	free(b.p);
+}
+
+#define LIVE_OBJECTS "/printer/objects/query?print_stats&display_status&virtual_sdcard&heater_bed&extruder&extruder1&extruder2&extruder3&toolhead&webhooks"
+
+static void h_live(int fd)
+{
+	const char *mh = moon_host();
+	sb_t b = { 0 }, o = { 0 }, w = { 0 };
+	int c1 = -1, c2 = -1;
+	if (mh) {
+		c1 = http_get(mh, 7125, LIVE_OBJECTS, &o, 256 * 1024, NULL, 0);
+		c2 = http_get(mh, 7125, "/server/webcams/list", &w, 64 * 1024, NULL, 0);
+	}
+	sb_printf(&b, "{\"mode\":\"%s\",\"moonraker\":", oc_mode());
+	sb_json_str(&b, mh ? mh : "");
+	sb_add(&b, ",\"objects\":", 11);
+	if (c1 == 200 && o.p) sb_add(&b, o.p, o.len); else sb_add(&b, "null", 4);
+	sb_add(&b, ",\"webcams\":", 11);
+	if (c2 == 200 && w.p) sb_add(&b, w.p, w.len); else sb_add(&b, "null", 4);
+	sb_add(&b, "}", 1);
+	respond_json(fd, 200, &b);
+	free(b.p); free(o.p); free(w.p);
+}
+
+/* position of "key" followed by : and an opening quote (spaces allowed), or NULL */
+static const char *json_key(const char *from, const char *to, const char *key)
+{
+	char pat[40];
+	snprintf(pat, sizeof pat, "\"%s\"", key);
+	for (const char *p = strstr(from, pat); p && p < to; p = strstr(p + 1, pat)) {
+		const char *q = p + strlen(pat);
+		while (*q == ' ') q++;
+		if (*q != ':') continue;
+		q++;
+		while (*q == ' ') q++;
+		if (*q == '"') return p;
+	}
+	return NULL;
+}
+
+/* value of "key":"..." inside [from, to), JSON escapes decoded (\uXXXX -> UTF-8) */
+static int json_str_in(const char *from, const char *to, const char *key, char *out, size_t n)
+{
+	const char *p = json_key(from, to, key);
+	if (!p) return 0;
+	p = strchr(p + strlen(key) + 2, '"') + 1;
+	size_t o = 0;
+	while (p < to && *p && *p != '"') {
+		unsigned c = (unsigned char)*p++;
+		if (c == '\\' && p < to) {
+			char e = *p++;
+			if (e == 'u' && to - p >= 4) {
+				char hx[5] = { p[0], p[1], p[2], p[3], 0 };
+				c = (unsigned)strtoul(hx, NULL, 16);
+				p += 4;
+			} else c = e == 'n' ? '\n' : e == 't' ? '\t' : (unsigned char)e;
+		}
+		/* UTF-8 encode (BMP is enough for file names) */
+		if (c < 0x80) { if (o + 1 < n) out[o++] = c; }
+		else if (c < 0x800) { if (o + 2 < n) { out[o++] = 0xC0 | c >> 6; out[o++] = 0x80 | (c & 63); } }
+		else if (o + 3 < n) { out[o++] = 0xE0 | c >> 12; out[o++] = 0x80 | ((c >> 6) & 63); out[o++] = 0x80 | (c & 63); }
+	}
+	out[o] = 0;
+	return 1;
+}
+
+/* camera snapshot by index (only cameras listed by Moonraker: no open proxy) */
+static void h_snapshot(int fd, req_t *r)
+{
+	char ids[8], svc[40], url[300], host[64], path[256], ct[64];
+	int port, want, idx = 0;
+	form_get(r->query, strlen(r->query), "cam", ids, sizeof ids);
+	want = atoi(ids);
+	const char *mh = moon_host();
+	sb_t w = { 0 }, img = { 0 };
+	if (!mh || http_get(mh, 7125, "/server/webcams/list", &w, 64 * 1024, NULL, 0) != 200 || !w.p) {
+		free(w.p);
+		respond(fd, 404, "text/plain", NULL, "no camera", 9);
+		return;
+	}
+	url[0] = 0;
+	const char *p = w.p, *wend = w.p + w.len;
+	/* one webcam per "name" key */
+	while ((p = json_key(p, wend, "name"))) {
+		const char *next = json_key(p + 1, wend, "name");
+		const char *end = next ? next : wend;
+		svc[0] = 0;
+		json_str_in(p, end, "service", svc, sizeof svc);
+		char su[300] = "";
+		json_str_in(p, end, "snapshot_url", su, sizeof su);
+		if (strcmp(svc, "iframe") && su[0]) {
+			if (idx == want) { cpy(url, sizeof url, su); break; }
+			idx++;
+		}
+		p = end;
+		if (!next) break;
+	}
+	free(w.p);
+	if (!url[0] || split_url(url, mh, host, sizeof host, &port, path, sizeof path) < 0) {
+		respond(fd, 404, "text/plain", NULL, "no camera", 9);
+		return;
+	}
+	struct in_addr ia;
+	if (inet_pton(AF_INET, host, &ia) != 1) { /* a name (e.g. .local): try mDNS once */
+		char ip[48];
+		if (mdns_resolve(host, ip, sizeof ip, 800) != 0) { respond(fd, 502, "text/plain", NULL, "camera host", 11); return; }
+		cpy(host, sizeof host, ip);
+	}
+	int code = http_get(host, port, path, &img, 3 * 1024 * 1024, ct, sizeof ct);
+	if (code != 200 || !img.p) { free(img.p); respond(fd, 502, "text/plain", NULL, "camera", 6); return; }
+	respond(fd, 200, ct[0] ? ct : "image/jpeg", NULL, img.p, img.len);
+	free(img.p);
+}
+
+
+/* ------------------------------------------------- operator actions */
+
+static void url_enc(const char *in, char *out, size_t n)
+{
+	static const char hx[] = "0123456789ABCDEF";
+	size_t o = 0;
+	for (; *in && o + 4 < n; in++) {
+		unsigned char c = *in;
+		if (isalnum(c) || strchr("-_.~/", c)) out[o++] = c;
+		else { out[o++] = '%'; out[o++] = hx[c >> 4]; out[o++] = hx[c & 15]; }
+	}
+	out[o] = 0;
+}
+
+/* current print_stats.state from Moonraker ("" if unknown) */
+static void moon_state(const char *mh, char *st, size_t n)
+{
+	sb_t o = { 0 };
+	st[0] = 0;
+	if (http_get(mh, 7125, "/printer/objects/query?print_stats=state", &o, 16384, NULL, 0) == 200 && o.p)
+		json_str_in(o.p, o.p + o.len, "state", st, n);
+	free(o.p);
+}
+
+static void h_act(int fd, req_t *r)
+{
+	char a[16], path[64];
+	const char *mh = moon_host();
+	form_get(r->body, r->body_len, "action", a, sizeof a);
+	if (!strcmp(a, "pause") || !strcmp(a, "resume") || !strcmp(a, "cancel"))
+		snprintf(path, sizeof path, "/printer/print/%s", a);
+	else { json_msg(fd, 400, "error", "unknown action"); return; }
+	if (!mh) { json_msg(fd, 502, "error", "printer not reachable"); return; }
+	sb_t o = { 0 };
+	int c = http_req("POST", mh, 7125, path, &o, 65536, NULL, 0);
+	free(o.p);
+	peer_t *p = req_peer(r);
+	logm("action %s by %s (%s): %d", a, p ? p->name : "LAN", r->ip, c);
+	if (c != 200) { json_msg(fd, 502, "error", "printer refused the action"); return; }
+	json_msg(fd, 200, "ok", a);
+}
+
+static void h_history(int fd)
+{
+	const char *mh = moon_host();
+	sb_t o = { 0 };
+	if (!mh || http_get(mh, 7125, "/server/history/list?limit=30&order=desc", &o, 512 * 1024, NULL, 0) != 200 || !o.p) {
+		free(o.p);
+		json_msg(fd, 502, "error", "printer not reachable");
+		return;
+	}
+	respond(fd, 200, "application/json", NULL, o.p, o.len);
+	free(o.p);
+}
+
+/* reprint: only a file of the recent history, only with the printer idle */
+static void h_reprint(int fd, req_t *r)
+{
+	char fn[256], st[32], enc[800], path[900];
+	const char *mh = moon_host();
+	form_get(r->body, r->body_len, "filename", fn, sizeof fn);
+	if (!fn[0] || strstr(fn, "..") || fn[0] == '/') { json_msg(fd, 400, "error", "invalid file"); return; }
+	if (!mh) { json_msg(fd, 502, "error", "printer not reachable"); return; }
+	moon_state(mh, st, sizeof st);
+	if (strcmp(st, "standby") && strcmp(st, "complete") && strcmp(st, "cancelled") && strcmp(st, "error")) {
+		json_msg(fd, 409, "error", "printer is busy");
+		return;
+	}
+	sb_t h = { 0 };
+	int found = 0;
+	if (http_get(mh, 7125, "/server/history/list?limit=30&order=desc", &h, 512 * 1024, NULL, 0) == 200 && h.p) {
+		const char *p = h.p, *end = h.p + h.len;
+		char v[256];
+		while ((p = json_key(p, end, "filename"))) {
+			if (json_str_in(p, end, "filename", v, sizeof v) && !strcmp(v, fn)) { found = 1; break; }
+			p++;
+		}
+	}
+	free(h.p);
+	if (!found) { json_msg(fd, 403, "error", "file not in history"); return; }
+	url_enc(fn, enc, sizeof enc);
+	snprintf(path, sizeof path, "/printer/print/start?filename=%s", enc);
+	sb_t o = { 0 };
+	int c = http_req("POST", mh, 7125, path, &o, 65536, NULL, 0);
+	free(o.p);
+	peer_t *p = req_peer(r);
+	logm("reprint '%s' by %s (%s): %d", fn, p ? p->name : "LAN", r->ip, c);
+	if (c != 200) { json_msg(fd, 502, "error", "printer refused the print (file missing?)"); return; }
+	json_msg(fd, 200, "ok", "print started");
+}
+
+static void h_peer_role(int fd, req_t *r)
+{
+	char ids[16], rs[16];
+	form_get(r->body, r->body_len, "id", ids, sizeof ids);
+	form_get(r->body, r->body_len, "role", rs, sizeof rs);
+	peer_t *p = find_peer(atoi(ids));
+	if (!p) { json_msg(fd, 404, "error", "user not found"); return; }
+	int role = role_from(rs);
+	if (role < 0) { json_msg(fd, 400, "error", "invalid role"); return; }
+	p->role = role;
+	save_peers();
+	apply_firewall();
+	logm("peer '%s' is now %s", p->name, role_name[role]);
+	json_msg(fd, 200, "ok", "role updated");
+}
+
+static void h_file(int fd, const char *name)
+{
+	char p[300];
+	snprintf(p, sizeof p, "%s/%s", web_dir, name);
+	FILE *f = fopen(p, "rb");
+	if (!f) { respond(fd, 404, "text/plain", NULL, "page missing", 12); return; }
+	sb_t b = { 0 };
+	char buf[4096];
+	size_t n;
+	while ((n = fread(buf, 1, sizeof buf, f)) > 0) sb_add(&b, buf, n);
+	fclose(f);
+	respond(fd, 200, "text/html; charset=utf-8", NULL, b.p ? b.p : "", b.len);
+	free(b.p);
+}
+
 static void handle(int fd, struct sockaddr_in *peer)
 {
 	static char buf[MAX_REQ];
@@ -1093,7 +1634,30 @@ static void handle(int fd, struct sockaddr_in *peer)
 
 	int get = !strcmp(r.method, "GET"), post = !strcmp(r.method, "POST");
 
-	if (get && (!strcmp(r.path, "/") || !strcmp(r.path, "/index.html"))) { h_static(fd); return; }
+	/* pages: VPN viewers/operators land on the live page, the rest on the management page */
+	if (get && !strcmp(r.path, "/")) { h_file(fd, req_role(&r) == ROLE_ADMIN ? "index.html" : "live.html"); return; }
+	if (get && (!strcmp(r.path, "/admin") || !strcmp(r.path, "/index.html"))) {
+		if (req_role(&r) != ROLE_ADMIN) { respond(fd, 403, "text/plain", NULL, "forbidden", 9); return; }
+		h_file(fd, "index.html");
+		return;
+	}
+	if (get && !strcmp(r.path, "/live")) { h_file(fd, "live.html"); return; }
+	if (get && !strcmp(r.path, "/api/me")) { h_me(fd, &r); return; }
+	if (get && !strcmp(r.path, "/api/live")) { h_live(fd); return; }
+	if (get && !strcmp(r.path, "/api/snapshot")) { h_snapshot(fd, &r); return; }
+	if (!strcmp(r.path, "/api/act") || !strcmp(r.path, "/api/history") || !strcmp(r.path, "/api/reprint")) {
+		/* operators and up; from the LAN (not VPN) only with the admin login */
+		int ok = req_peer(&r) ? req_role(&r) >= ROLE_OPERATOR : logged_in(&r);
+		if (strncmp(r.ip, NET_PFX, strlen(NET_PFX)) == 0 && !req_peer(&r)) ok = 0;
+		if (!ok) { json_msg(fd, 403, "error", "forbidden"); return; }
+		if (post && !strcmp(r.path, "/api/act")) h_act(fd, &r);
+		else if (get && !strcmp(r.path, "/api/history")) h_history(fd);
+		else if (post && !strcmp(r.path, "/api/reprint")) h_reprint(fd, &r);
+		else json_msg(fd, 404, "error", "unknown endpoint");
+		return;
+	}
+	/* management API: never for VPN viewers/operators, even with a password */
+	if (!strncmp(r.path, "/api/", 5) && req_role(&r) != ROLE_ADMIN) { json_msg(fd, 403, "error", "forbidden"); return; }
 	if (get && !strcmp(r.path, "/api/whoami")) { h_whoami(fd, &r); return; }
 	if (post && !strcmp(r.path, "/api/setup")) { h_setup(fd, &r); return; }
 	if (post && !strcmp(r.path, "/api/login")) { h_login(fd, &r); return; }
@@ -1109,6 +1673,7 @@ static void handle(int fd, struct sockaddr_in *peer)
 	else if (post && !strcmp(r.path, "/api/peer/del")) h_peer_del(fd, &r);
 	else if (get && !strcmp(r.path, "/api/peer/conf")) h_peer_conf(fd, &r);
 	else if (get && !strcmp(r.path, "/api/peer/qr")) h_peer_qr(fd, &r);
+	else if (post && !strcmp(r.path, "/api/peer/role")) h_peer_role(fd, &r);
 	else json_msg(fd, 404, "error", "unknown endpoint");
 }
 
@@ -1167,7 +1732,15 @@ int main(int argc, char **argv)
 	sigaction(SIGTERM, &sa, NULL);
 	sigaction(SIGINT, &sa, NULL);
 
+	time_t last_fw = time(NULL);
 	while (!quit) {
+		struct pollfd pf = { .fd = s, .events = POLLIN };
+		int pr = poll(&pf, 1, 15000);
+		if (time(NULL) - last_fw >= 60) { /* hooks re-checked every minute */
+			last_fw = time(NULL);
+			if (cfg.enabled) check_firewall();
+		}
+		if (pr <= 0) continue;
 		struct sockaddr_in pa;
 		socklen_t pl = sizeof pa;
 		int c = accept4(s, (struct sockaddr *)&pa, &pl, SOCK_CLOEXEC);

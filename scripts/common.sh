@@ -11,6 +11,36 @@ soc_ip() {
     echo "$_s"
 }
 
+oc_iptables() {
+    IPT=""
+    for c in /opt/sbin/iptables /usr/sbin/iptables /sbin/iptables; do [ -x "$c" ] && { IPT="$c"; break; }; done
+    if [ -z "$IPT" ] && [ -x /opt/bin/opkg ]; then
+        echo "[OC WireGuard] Installing iptables (Entware)..."
+        /opt/bin/opkg update >/dev/null 2>&1 || true
+        /opt/bin/opkg install iptables >/dev/null 2>&1 || true
+        [ -x /opt/sbin/iptables ] && IPT=/opt/sbin/iptables
+    fi
+    if [ -z "$IPT" ]; then
+        echo "[OC WireGuard] WARNING: iptables missing: the VPN works, but user roles are NOT enforced."
+        return 0
+    fi
+    # real test: a chain with a tcp/port rule (the "tcp" match must work)
+    "$IPT" -N OCWG_TEST 2>/dev/null || true
+    if "$IPT" -A OCWG_TEST -p tcp --dport 8792 -j RETURN 2>/dev/null; then
+        echo "[OC WireGuard] iptables OK ($IPT): user roles enforced."
+    else
+        echo "[OC WireGuard] tcp match missing in iptables, trying the Entware extensions..."
+        /opt/bin/opkg install iptables-mod-extra iptables-mod-tcpudp >/dev/null 2>&1 || true
+        if "$IPT" -A OCWG_TEST -p tcp --dport 8792 -j RETURN 2>/dev/null; then
+            echo "[OC WireGuard] iptables OK ($IPT): user roles enforced."
+        else
+            echo "[OC WireGuard] WARNING: iptables cannot add tcp rules: user roles are NOT enforced."
+        fi
+    fi
+    "$IPT" -F OCWG_TEST 2>/dev/null; "$IPT" -X OCWG_TEST 2>/dev/null
+    return 0
+}
+
 oc_setup() {
     # Creator 5 only (also in tunneled mode, where oc-plugin reports mode "sbc": no "modes" in the manifest)
     [ -d /usr/data/opencreator ] ||
@@ -32,6 +62,9 @@ oc_setup() {
         [ -f "$PLUGIN_DIR/modules/$m.ko" ] || { echo "[OC WireGuard] ERROR: missing modules/$m.ko"; exit 1; }
     done
     chmod 644 "$PLUGIN_DIR"/modules/*.ko 2>/dev/null || true
+
+    # iptables (Entware) for the user roles: install if missing, then a real test
+    oc_iptables
 
     # The web page is read by the daemon (root) but keep it readable anyway.
     chmod 755 "$PLUGIN_DIR" "$PLUGIN_DIR/web" 2>/dev/null || true

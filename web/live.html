@@ -204,8 +204,9 @@ function startCam(){
   const img=$('cam');
   if(!cams.length){img.hidden=true;$('nocam').hidden=false;return}
   $('nocam').hidden=true;
-  const next=()=>{const u='/api/snapshot?cam='+cam+'&t='+Date.now();const n=new Image();
-    n.onload=()=>{img.src=n.src;img.hidden=false;camTimer=setTimeout(next,400)};
+  /* about 3 frames per second: wait only the time left to reach 333 ms per frame */
+  const next=()=>{const t0=Date.now(),u='/api/snapshot?cam='+cam+'&t='+t0;const n=new Image();
+    n.onload=()=>{img.src=n.src;img.hidden=false;camTimer=setTimeout(next,document.hidden?2000:Math.max(0,333-(Date.now()-t0)))};
     n.onerror=()=>{camTimer=setTimeout(next,2000)};n.src=u};
   next();
 }

@@ -35,7 +35,7 @@
 #include "qrcodegen.h"
 #include "sha256.h"
 
-#define VERSION   "0.5.2"
+#define VERSION   "0.5.3"
 #define IFACE     "wg0"
 #define NET_PFX   "10.8.0."   /* phase 1: fixed /24 */
 #define MAX_PEERS 64
@@ -1456,7 +1456,7 @@ static int json_str_in(const char *from, const char *to, const char *key, char *
 /* camera snapshot by index (only cameras listed by Moonraker: no open proxy) */
 static void h_snapshot(int fd, req_t *r)
 {
-	char ids[8], svc[40], url[300], host[64], path[256], ct[64];
+	char ids[8], svc[40], url[300], surl[300] = "", host[64], path[256], ct[64];
 	int port, want, idx = 0;
 	form_get(r->query, strlen(r->query), "cam", ids, sizeof ids);
 	want = atoi(ids);
@@ -1478,7 +1478,11 @@ static void h_snapshot(int fd, req_t *r)
 		char su[300] = "";
 		json_str_in(p, end, "snapshot_url", su, sizeof su);
 		if (strcmp(svc, "iframe") && su[0]) {
-			if (idx == want) { cpy(url, sizeof url, su); break; }
+			if (idx == want) {
+				cpy(url, sizeof url, su);
+				json_str_in(p, end, "stream_url", surl, sizeof surl);
+				break;
+			}
 			idx++;
 		}
 		p = end;
@@ -1496,6 +1500,17 @@ static void h_snapshot(int fd, req_t *r)
 		cpy(host, sizeof host, ip);
 	}
 	int code = http_get(host, port, path, &img, 3 * 1024 * 1024, ct, sizeof ct);
+	/* wrong snapshot URL (e.g. a typo): mjpg-streamer's stream URL with action=snapshot */
+	char *act;
+	if ((code != 200 || strncmp(ct, "image/", 6)) && (act = strstr(surl, "action=stream"))) {
+		char alt[300];
+		snprintf(alt, sizeof alt, "%.*saction=snapshot%s", (int)(act - surl), surl, act + 13);
+		if (split_url(alt, mh, host, sizeof host, &port, path, sizeof path) == 0 && inet_pton(AF_INET, host, &ia) == 1) {
+			free(img.p);
+			img = (sb_t){ 0 };
+			code = http_get(host, port, path, &img, 3 * 1024 * 1024, ct, sizeof ct);
+		}
+	}
 	if (code != 200 || !img.p) { free(img.p); respond(fd, 502, "text/plain", NULL, "camera", 6); return; }
 	respond(fd, 200, ct[0] ? ct : "image/jpeg", NULL, img.p, img.len);
 	free(img.p);

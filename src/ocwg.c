@@ -35,7 +35,8 @@
 #include "qrcodegen.h"
 #include "sha256.h"
 
-#define VERSION   "0.5.3"
+#define VERSION   "0.6.0"
+#define SCREEN_PORT 8085  /* touchscreen-server */
 #define IFACE     "wg0"
 #define NET_PFX   "10.8.0."   /* phase 1: fixed /24 */
 #define MAX_PEERS 64
@@ -569,7 +570,9 @@ static void ip_forward_on(void)
 
 /* Roles are enforced with iptables on traffic coming in from wg0 only:
  *   viewer   -> this page (8792)
- *   operator -> + Mainsail (80) and Moonraker (7125), on the Creator and the SBC
+ *   operator -> same port, + actions of this page
+ *   full     -> + Mainsail (80) and Moonraker (7125), on the Creator and the SBC,
+ *               and the screen of the Creator (8085)
  *   admin    -> everything
  * Own chains OCWG_IN (INPUT) and OCWG_FWD (FORWARD); nothing else is touched. */
 static const char *ipt_bin;
@@ -650,7 +653,7 @@ static const char *sbc_addr(int force);
 static void apply_firewall(void)
 {
 	char ip[24];
-	static const char *op_ports[] = { "80", "7125", "8792" }; /* "full" role */
+	static const char *op_ports[] = { "80", "7125", "8085", "8792" }; /* "full" role */
 	const char *sbc = sbc_addr(0);
 
 	if (!ipt_bin) ipt_bin = find_iptables();
@@ -672,12 +675,12 @@ static void apply_firewall(void)
 			bad |= IPT("-A", "OCWG_FWD", "-s", ip, "-j", "ACCEPT") != 0;
 			continue;
 		}
-		int np = peers[i].role == ROLE_FULL ? 3 : 0;
+		int np = peers[i].role == ROLE_FULL ? (int)(sizeof op_ports / sizeof op_ports[0]) : 0;
 		bad |= IPT("-A", "OCWG_IN", "-s", ip, "-p", "tcp", "--dport", "8792", "-j", "ACCEPT") != 0;
 		for (int k = 0; k < np; k++) {
 			if (!strcmp(op_ports[k], "8792")) continue;
 			bad |= IPT("-A", "OCWG_IN", "-s", ip, "-p", "tcp", "--dport", op_ports[k], "-j", "ACCEPT") != 0;
-			if (sbc[0])
+			if (sbc[0] && strcmp(op_ports[k], "8085"))
 				bad |= IPT("-A", "OCWG_FWD", "-s", ip, "-d", sbc, "-p", "tcp", "--dport", op_ports[k], "-j", "ACCEPT") != 0;
 		}
 	}
@@ -1366,6 +1369,36 @@ static const char *moon_host(void)
 	return "127.0.0.1";
 }
 
+/* 1 when something listens there; does not wait longer than ms */
+static int port_open(const char *host, int port, int ms)
+{
+	struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(port) };
+	int err = 0;
+	socklen_t n = sizeof err;
+	if (inet_pton(AF_INET, host, &a.sin_addr) != 1) return 0;
+	int s = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+	if (s < 0) return 0;
+	int ok = connect(s, (struct sockaddr *)&a, sizeof a) == 0;
+	if (!ok && errno == EINPROGRESS) {
+		struct pollfd p = { .fd = s, .events = POLLOUT };
+		ok = poll(&p, 1, ms) == 1 && getsockopt(s, SOL_SOCKET, SO_ERROR, &err, &n) == 0 && !err;
+	}
+	close(s);
+	return ok;
+}
+
+/* The touchscreen in use: OpenCreator (oc-switchscreen) leaves only that one executable */
+static const char *screen_name(void)
+{
+	static const char *s[][2] = {
+		{ "/usr/data/happyscreen/happyscreen", "HappyScreen" },
+		{ "/usr/data/grumpyscreen/grumpyscreen", "GrumpyScreen" },
+		{ "/usr/data/helixscreen/bin/helix-screen", "HelixScreen" },
+	};
+	for (size_t i = 0; i < sizeof s / sizeof s[0]; i++) if (access(s[i][0], X_OK) == 0) return s[i][1];
+	return "";
+}
+
 static void h_me(int fd, req_t *r)
 {
 	peer_t *p = req_peer(r);
@@ -1382,6 +1415,13 @@ static void h_me(int fd, req_t *r)
 	if (mh && strcmp(mh, "127.0.0.1")) snprintf(ms, sizeof ms, "http://%s/", mh);
 	else if (lip[0]) snprintf(ms, sizeof ms, "http://%s/", lip);
 	sb_json_str(&b, req_role(r) >= ROLE_FULL ? ms : "");
+	/* the touchscreen of the Creator to see and touch (touchscreen-server), same roles;
+	 * empty when that is not running */
+	char scr[80] = "";
+	if (req_role(r) >= ROLE_FULL && lip[0] && port_open("127.0.0.1", SCREEN_PORT, 300))
+		snprintf(scr, sizeof scr, "http://%s:%d/", lip, SCREEN_PORT);
+	sb_add(&b, ",\"screen\":", 10); sb_json_str(&b, scr);
+	sb_add(&b, ",\"screen_name\":", 15); sb_json_str(&b, scr[0] ? screen_name() : "");
 	/* actions: VPN operators and up; on the LAN only with the admin login */
 	int can = p ? p->role >= ROLE_OPERATOR : (strncmp(r->ip, NET_PFX, strlen(NET_PFX)) && logged_in(r));
 	sb_printf(&b, ",\"can_act\":%s}", can ? "true" : "false");

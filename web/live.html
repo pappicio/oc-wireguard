@@ -62,6 +62,7 @@ button:disabled{opacity:.4;cursor:default}
   <h1>OC Live</h1><span class="badge" id="mode" hidden></span>
   <span class="sp"></span>
   <select id="lang"><option value="auto">Auto</option><option value="it">Italiano</option><option value="en">English</option></select>
+  <a class="btn" id="screen" target="_blank" rel="noopener" hidden></a>
   <a class="btn" id="mainsail" target="_blank" rel="noopener" hidden>Mainsail</a>
   <span class="mut" id="who"></span>
 </header>
@@ -106,14 +107,14 @@ const $=id=>document.getElementById(id);
 const L={
 it:{camera:'Camera',print:'Stampa',progress:'Avanzamento',elapsed:'Trascorso',left:'Rimanente',layer:'Layer',temps:'Temperature',
 bed:'Piatto',tool:'Tool',active:'attivo',no_cam:'Nessuna camera',no_data:'Stampante non raggiungibile',
-standby:'In attesa',printing:'In stampa',paused:'In pausa',complete:'Completata',cancelled:'Annullata',error:'Errore',open_mainsail:'Apri Mainsail',
+standby:'In attesa',printing:'In stampa',paused:'In pausa',complete:'Completata',cancelled:'Annullata',error:'Errore',open_mainsail:'Apri Mainsail',open_screen:'Schermo',
 viewer:'spettatore',operator:'operatore',full:'controllo completo',admin:'admin',
 pause:'Pausa',resume:'Riprendi',cancel:'Annulla stampa',confirm_cancel:'Annullare la stampa in corso?',confirm_pause:'Mettere in pausa la stampa?',history:'Storico stampe',reprint:'Ristampa',confirm_reprint:'Avviare la stampa di "{f}"?',no_history:'Nessuna stampa nello storico.',done:'Fatto',started:'Stampa avviata',missing:'file non più presente',
 st_completed:'completata',st_cancelled:'annullata',st_error:'errore',st_in_progress:'in corso',st_klippy_shutdown:'interrotta',st_klippy_disconnect:'interrotta',st_server_exit:'interrotta',st_interrupted:'interrotta',
 'printer is busy':'La stampante è occupata','file not in history':'File non nello storico','printer refused the action':'La stampante ha rifiutato il comando','printer refused the print (file missing?)':'La stampante ha rifiutato la stampa (file mancante?)','printer not reachable':'Stampante non raggiungibile','forbidden':'Non permesso'},
 en:{camera:'Camera',print:'Print',progress:'Progress',elapsed:'Elapsed',left:'Remaining',layer:'Layer',temps:'Temperatures',
 bed:'Bed',tool:'Tool',active:'active',no_cam:'No camera',no_data:'Printer not reachable',
-standby:'Standby',printing:'Printing',paused:'Paused',complete:'Complete',cancelled:'Cancelled',error:'Error',open_mainsail:'Open Mainsail',
+standby:'Standby',printing:'Printing',paused:'Paused',complete:'Complete',cancelled:'Cancelled',error:'Error',open_mainsail:'Open Mainsail',open_screen:'Screen',
 viewer:'viewer',operator:'operator',full:'full control',admin:'admin',
 pause:'Pause',resume:'Resume',cancel:'Cancel print',confirm_cancel:'Cancel the current print?',confirm_pause:'Pause the print?',history:'Print history',reprint:'Reprint',confirm_reprint:'Start printing "{f}"?',no_history:'No prints in the history.',done:'Done',started:'Print started',missing:'file no longer there',
 st_completed:'completed',st_cancelled:'cancelled',st_error:'error',st_in_progress:'in progress',st_klippy_shutdown:'interrupted',st_klippy_disconnect:'interrupted',st_server_exit:'interrupted',st_interrupted:'interrupted'}};
@@ -159,6 +160,7 @@ async function loadMe(){
   try{me=await (await fetch('/api/me',{cache:'no-store'})).json()}catch(e){return}
   const m=$('mode');m.hidden=false;m.className='badge '+me.mode;m.textContent=me.mode==='tunneled'?'Tunneled':'SoC';
   if(me.mainsail){$('mainsail').href=me.mainsail;$('mainsail').hidden=false}else $('mainsail').hidden=true;
+  $('screen').hidden=!me.screen;if(me.screen){$('screen').href=me.screen;$('screen').textContent=me.screen_name||T('open_screen')}
   $('acts').hidden=!me.can_act;$('hist-card').hidden=!me.can_act;
   who();loadHist();
 }

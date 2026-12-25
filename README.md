@@ -31,8 +31,14 @@ Each VPN user has a role:
 - **Operator**: live page + pause / resume / cancel and reprint from the print history.
   The actions go through the daemon (only these, never raw G-code); reprint only of a file of the
   recent history and only with the printer idle. Port 8792 only.
-- **Full control**: + Mainsail (80) and Moonraker (7125), on the Creator and on the SBC in tunneled mode
+- **Full control**: + Mainsail (80) and Moonraker (7125), on the Creator and on the SBC in tunneled mode,
+  and the **screen** of the Creator (8085), to see and touch it
 - **Admin**: everything, the management page included (users, QR codes, settings)
+
+The screen button opens [touchscreen-server](https://github.com/pappicio/touchscreen-server-plugin) on the
+Creator, in SoC and in tunneled mode. It has the name of the screen in use (HappyScreen, GrumpyScreen or
+HelixScreen) and is there only when touchscreen-server is running, and only for full control and admin: who
+touches the screen can do anything with the printer. On the LAN port 8085 has no password of its own.
 
 Ports are enforced with iptables on wg0 (chains OCWG_IN / OCWG_FWD; iptables from Entware, installed
 by install.sh if missing). Optional modules `nf_reject_ipv4.ko` + `ipt_REJECT.ko` in `modules/`:

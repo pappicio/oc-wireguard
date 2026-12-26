@@ -2,6 +2,9 @@
 
 WireGuard VPN inside the Creator 5 kernel. Native C daemon, web page on port 8792.
 
+> **Disclaimer:** use this plugin at your own risk. The author takes no responsibility for any damage to the printer,
+> to prints, to property or to people caused by using it.
+
 SBC part (tunneled): sbc/oc-tunneled-wireguard is copied over SSH by install.sh and installed there with oc-plugin; it keeps the route 10.8.0.0/24 via the Creator.
 
 Phase 1: admin login, users (peers) with QR code and .conf, port / endpoint / DNS settings,

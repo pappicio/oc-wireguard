@@ -10,7 +10,7 @@ PM_URL="${OC_PM_URL:-https://github.com/pappicio/oc-plugin-manager-for-SBC-.git}
 PM_DIR="$HOME/oc-plugin-manager-for-SBC"
 MDNS_URL="${OC_MDNS_SBC_URL:-https://github.com/pappicio/oc-tunneled-mdns.git}"
 SRC="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
-PLUGINS="${OC_PLUGINS_DIR:-$HOME/printer_data/plugins}"
+have() { [ -d "$HOME/printer_data/plugins/$1" ] || [ -d "$HOME/opencreator-plugins/$1" ] || [ -d "${OC_PLUGINS_DIR:-/nonexistent}/$1" ]; }
 
 OC_WG_CREATOR_IP="${1:-}"
 OC_NO_PEER=1
@@ -31,14 +31,14 @@ else
     echo ">>> oc-plugin OK"
 fi
 
-if [ -d "$PLUGINS/oc-tunneled-mdns" ]; then
+if have oc-tunneled-mdns; then
     echo ">>> oc-tunneled-mdns OK"
 else
     echo ">>> installing oc-tunneled-mdns"
     oc-plugin install "$MDNS_URL" || echo "WARNING: oc-tunneled-mdns not installed (the route still works with the saved Creator IP)"
 fi
 
-if [ -d "$PLUGINS/oc-tunneled-wireguard" ]; then
+if have oc-tunneled-wireguard; then
     echo ">>> oc-tunneled-wireguard already installed: reinstalling from $SRC"
     oc-plugin remove oc-tunneled-wireguard || true
 fi

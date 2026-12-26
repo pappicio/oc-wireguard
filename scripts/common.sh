@@ -140,6 +140,19 @@ oc_sbc() {
         say "[OK] SBC $SBC_IP: oc-tunneled-wireguard is up to date."
         return 0
     fi
+    # Linked (oc-plugin link): the Mode Monitor of the SBC installs it, no SSH and no password
+    SETUP="$(dirname "$PLUGIN_DIR")/api-server/scripts/oc_setup.py"
+    if [ -n "$SBC_IP" ] && [ -f "$SETUP" ] && [ -n "$(soc_ip)" ] && "$PYTHON" -I "$SETUP" check "$SBC_IP" 2>/dev/null; then
+        say "Installing oc-tunneled-wireguard on the SBC $SBC_IP, without SSH..."
+        REF="$(git -C "$PLUGIN_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+        case "$REF" in main|HEAD) REF="" ;; esac
+        if "$PYTHON" -I "$SETUP" install oc-wireguard ${REF:+--ref "$REF"} "OC_WG_CREATOR_IP=$(soc_ip)" > /dev/tty 2>&1; then
+            oc_sbc_wanted "$SBC_IP" > "$DATA_DIR/sbc_done" 2>/dev/null || true
+            say "[OK] SBC part installed: route 10.8.0.0/24 via $(soc_ip) kept alive by oc-tunneled-wireguard."
+            return 0
+        fi
+        say "It did not work: going on with SSH."
+    fi
     if [ -n "$SBC_IP" ]; then
         say "SBC: $SBC_IP"
         ask "Install/update oc-tunneled-wireguard on the SBC over SSH? [Y/n]: " "y"

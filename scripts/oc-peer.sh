@@ -36,6 +36,8 @@ if [ -d "$SOC_ROOT" ]; then
 else
     SIDE=sbc
     PLUGINS="${OC_PLUGINS_DIR:-$HOME/printer_data/plugins}"; STATE="$HOME/printer_data/.oc-peer"
+    # OpenCreator's own oc-plugin for the SBC uses ~/opencreator-plugins
+    PLUGINS_TOO="$(dirname "$HERE") $HOME/opencreator-plugins $HOME/printer_data/plugins"
     PEER_NAME="Creator 5 (SoC)"; PEER_MDNS=opencreatorsoc.local; PEER_USER=opencreator
     PEER_API=/api/plugins
     PEER_IDS="opencreator-mdns api-server"
@@ -44,7 +46,7 @@ case "${1:-any}" in any|"$SIDE") ;; *) exit 0 ;; esac
 if ( : < /dev/tty > /dev/tty ) 2>/dev/null; then TTY=1; else TTY=0; fi
 
 # oc-plugin shows the output of the scripts only at the end: what must be seen now goes to the terminal
-say() { if [ "$TTY" = 1 ]; then printf '%s\n' "$*" > /dev/tty; fi; printf '%s\n' "$*"; }
+say() { if [ "$TTY" = 1 ]; then printf '%s\n' "$*" > /dev/tty; [ ! -t 1 ] || return 0; fi; printf '%s\n' "$*"; }
 ask() {
     if [ -n "$2" ]; then printf '%s [%s]: ' "$1" "$2" > /dev/tty; else printf '%s: ' "$1" > /dev/tty; fi
     ANSWER=""; read -r ANSWER < /dev/tty || ANSWER=""
@@ -106,9 +108,13 @@ find_peer() {
     printf '%s\n' "$ip"
 }
 
+have() {
+    for d in "$PLUGINS" ${PLUGINS_TOO:-}; do [ ! -f "$d/$1/opencreator-plugin.json" ] || return 0; done
+    return 1
+}
 # need ID: installs a plugin on this machine if it is missing
 need() {
-    [ ! -f "$PLUGINS/$1/opencreator-plugin.json" ] || return 0
+    ! have "$1" || return 0
     [ "$PLUGINS/$1" != "$HERE" ] || return 0
     ocp="$(command -v oc-plugin 2>/dev/null)" || ocp="$SOC_ROOT/plugin-manager/oc-plugin"
     [ -f "$ocp" ] || { say "WARNING: oc-plugin not found, $1 not installed."; return 0; }
@@ -118,6 +124,40 @@ need() {
     else
         OC_NO_PEER=1 OC_MDNS_NO_PEER=1 OC_WG_NO_PEER=1 sh "$ocp" install "$GIT/$1.git" < /dev/null 2>&1
     fi || say "WARNING: $1 not installed. By hand: oc-plugin install $GIT/$1.git"
+}
+
+# OC_PEER_KEEP=1 (plugins with more to do there, like oc-link.sh): the SSH connection stays open for a few minutes,
+# so that the password is asked once. OpenSSH only; the socket is in a folder that only this user can open.
+SSH_KEEP=""
+if [ "${OC_PEER_KEEP:-}" = 1 ] && ssh -V 2>&1 | grep -q OpenSSH; then
+    CTL="/tmp/.oc-ssh-$(id -u)"
+    mkdir -m 700 "$CTL" 2>/dev/null || true
+    if [ -d "$CTL" ] && [ ! -L "$CTL" ] && [ -O "$CTL" ]; then
+        SSH_KEEP="-o ControlMaster=auto -o ControlPersist=180 -o ControlPath=$CTL/%C"
+    fi
+fi
+
+# After "oc-plugin link" (OpenCreator's link between the two) no SSH and no password: API Server and Mode Monitor install
+# what is missing on the other machine (their scripts/oc_setup.py), or the link itself does: only plugins of the catalog.
+by_link() {
+    for d in "$PLUGINS" ${PLUGINS_TOO:-}; do
+        for f in "$d/api-server/scripts/oc_setup.py" "$d/oc-tunneled-mode-monitor/scripts/oc_setup.py"; do
+            [ -f "$f" ] && [ -n "$PY" ] && "$PY" -I "$f" check "$P_HOST" 2>/dev/null || continue
+            for id in $(probe "$P_HOST"); do
+                case "$id" in opencreator-mdns|api-server|oc-tunneled-*) ;; *) continue ;; esac
+                say ">>> installing $id on the $PEER_NAME, without SSH: it can take some minutes"
+                "$PY" -I "$f" install "$id" || return 1
+            done
+            return 0
+        done
+    done
+    [ "$SIDE" = sbc ] || return 1
+    oc-plugin --on printer list >/dev/null 2>&1 || return 1
+    for id in $PEER_IDS; do
+        ! oc-plugin --on printer list 2>/dev/null | grep -q "^$id " || continue
+        say ">>> installing $id on the Creator, through the link: it can take some minutes"
+        oc-plugin --on printer install "$id" || return 1
+    done
 }
 
 # The two scripts below run on the other machine. No single quotes inside: they travel as one SSH command.
@@ -130,6 +170,17 @@ RC=0
 if command -v oc-plugin >/dev/null 2>&1; then
     echo "[OK] oc-plugin manager for SBC"
 else
+    # the official one, when opencreator-tunnel is new enough to have it
+    CART="$HOME/opencreator-tunnel/pi/plugin-manager/install.sh"
+    if [ -f "$CART" ]; then
+        echo ">>> installing the OpenCreator oc-plugin"
+        for d in "$HOME"/printer_data/plugins/*/opencreator-plugin.json; do
+            [ ! -f "$d" ] || export OC_PLUGINS_DIR="$HOME/printer_data/plugins"
+        done
+        sh "$CART" || true
+    fi
+fi
+if ! command -v oc-plugin >/dev/null 2>&1; then
     echo ">>> installing the oc-plugin manager for SBC"
     command -v git >/dev/null 2>&1 || { sudo apt-get update; sudo apt-get install -y git; }
     D="$HOME/oc-plugin-manager-for-SBC"
@@ -138,7 +189,9 @@ else
     command -v oc-plugin >/dev/null 2>&1 || { echo "ERROR: oc-plugin manager not installed"; exit 1; }
 fi
 for id in oc-tunneled-mode-monitor oc-tunneled-mdns; do
-    if [ -f "$HOME/printer_data/plugins/$id/opencreator-plugin.json" ]; then echo "[OK] $id"; continue; fi
+    if [ -f "$HOME/printer_data/plugins/$id/opencreator-plugin.json" ] || [ -f "$HOME/opencreator-plugins/$id/opencreator-plugin.json" ]; then
+        echo "[OK] $id"; continue
+    fi
     echo ">>> installing $id"
     oc-plugin install "$GIT/$id.git" || { echo "ERROR: $id not installed"; RC=1; }
 done
@@ -226,6 +279,9 @@ if [ "$WANT" = yes ]; then
     elif busy "$P_HOST"; then
         say "A print is running on the $PEER_NAME: nothing is installed there now. When it is done: sh $HERE/scripts/oc-peer.sh"
         WANT=skip
+    elif by_link && [ "$(probe "$P_HOST")" = complete ]; then
+        say "[OK] $PEER_NAME $P_HOST: completed, without SSH."
+        WANT=full
     fi
 fi
 if [ "$WANT" = yes ]; then
@@ -250,7 +306,8 @@ if [ "$WANT" = yes ]; then
     else RUN="GIT=$GIT; export OC_API_REMOTE_HOST=$ME; $ON_SOC"; fi
     say ""
     say "Connecting to $P_USER@$P_HOST:$P_PORT. The password goes to ssh only and is not stored."
-    if ssh -tt -p "$P_PORT" -l "$P_USER" "$P_HOST" "sh -c '$RUN'" < /dev/tty > /dev/tty 2>&1; then
+    # shellcheck disable=SC2086
+    if ssh $SSH_KEEP -tt -p "$P_PORT" -l "$P_USER" "$P_HOST" "sh -c '$RUN'" < /dev/tty > /dev/tty 2>&1; then
         say "[OK] $PEER_NAME: complete."
         P_SSH=1; WANT=full
     else

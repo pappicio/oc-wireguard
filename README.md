@@ -64,7 +64,7 @@ machines, and installs the missing ones:
 For itself, this plugin also installs or checks:
 
 - Entware `iptables` for the user roles, and the Mainsail menu entry
-- on the SBC, over SSH at every install and update (it asks first): `oc-tunneled-wireguard`, which keeps the VPN route
+- on the SBC, over SSH (it asks first): `oc-tunneled-wireguard`, which keeps the VPN route. At every install; at an update only if it is missing or old, or if the IP of the Creator or of the SBC changed
 
 - **At install** it asks if an SBC is connected. If yes, it asks IP address (suggested when `opencreatorsbc.local` answers), user `[pi]`,
   SSH port `[22]` and password. Without an SBC, only the Creator side is installed.

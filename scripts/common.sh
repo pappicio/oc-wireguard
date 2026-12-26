@@ -97,6 +97,21 @@ oc_setup() {
 # its bootstrap: oc-plugin (if missing) -> oc-tunneled-mdns (if missing) ->
 # oc-plugin install ~/oc-tunneled-wireguard. Skipped with OC_WG_NO_PEER=1.
 # ------------------------------------------------------------------
+# "version SoC-IP SBC-IP" of the SBC part installed last, written only when its installation worked
+oc_sbc_wanted() { echo "$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$SRC/opencreator-plugin.json") $(soc_ip) $1"; }
+# true if that is still what is needed, and the Mode Monitor of the SBC confirms that this version is there
+oc_sbc_current() {
+    [ -n "$1" ] && [ -x "$PYTHON" ] && [ "$(cat "$DATA_DIR/sbc_done" 2>/dev/null)" = "$(oc_sbc_wanted "$1")" ] || return 1
+    "$PYTHON" -I - "$1" "$SRC/opencreator-plugin.json" 2>/dev/null <<'EOF'
+import json, sys, urllib.request
+want = json.load(open(sys.argv[2]))
+with urllib.request.urlopen("http://%s:8765/api/sbc-plugins" % sys.argv[1], timeout=8) as r:
+    there = {p.get("id"): p.get("version") for p in json.load(r)["plugins"]}
+sys.exit(there.get(want["id"]) != want["version"])
+EOF
+}
+
+# oc_sbc [--update]: an update does nothing when the SBC part is already right, an install always does it again
 oc_sbc() {
     SRC="$PLUGIN_DIR/sbc/oc-tunneled-wireguard"
     SBC_HOSTNAME="opencreatorsbc.local"
@@ -121,6 +136,10 @@ oc_sbc() {
     [ -n "$SBC_IP" ] || SBC_IP="$(sed -n 's/^sbc_host=//p' "$DATA_DIR/config" 2>/dev/null | head -n 1)"
     echo "$SBC_IP" | grep -Eq '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' ||
         SBC_IP="$("$PLUGIN_DIR/scripts/oc-wireguard" --resolve "${SBC_IP:-$SBC_HOSTNAME}" 2>/dev/null || true)"
+    if [ "${1:-}" = --update ] && oc_sbc_current "$SBC_IP"; then
+        say "[OK] SBC $SBC_IP: oc-tunneled-wireguard is up to date."
+        return 0
+    fi
     if [ -n "$SBC_IP" ]; then
         say "SBC: $SBC_IP"
         ask "Install/update oc-tunneled-wireguard on the SBC over SSH? [Y/n]: " "y"
@@ -159,6 +178,7 @@ oc_sbc() {
     say "Connecting to $SSH_USER@$SSH_HOST:$SSH_PORT (password is not stored)"
     say ">>> SSH: enter the SBC password, then the sudo password if asked"
     if ssh -tt -p "$SSH_PORT" -l "$SSH_USER" "$SSH_HOST" "$RUN_CMD" < /dev/tty > /dev/tty 2>&1; then
+        oc_sbc_wanted "$SSH_HOST" > "$DATA_DIR/sbc_done" 2>/dev/null || true
         say "[OK] SBC part installed: route 10.8.0.0/24 via $CREATOR_IP kept alive by oc-tunneled-wireguard."
     else
         say "ERROR: SBC installation failed (SSH, sudo or oc-plugin error). By hand: $MANUAL"

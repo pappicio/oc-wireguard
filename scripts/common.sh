@@ -74,8 +74,8 @@ oc_setup() {
     WG_PORT="$(sed -n 's/^port=//p' "$DATA_DIR/config" 2>/dev/null | head -n 1)"
     [ -n "$WG_PORT" ] || WG_PORT=51820
 
-    # open_link of oc-plugin and Mainsail menu by IP, not by name
-    [ -z "$SOC_IP" ] || sed -i "s|\"open_link\": *\"[^\"]*\"|\"open_link\": \"http://$SOC_IP:8792/\"|" "$PLUGIN_DIR/opencreator-plugin.json" 2>/dev/null || true
+    # Mainsail menu by IP: the .local names do not work from the VPN. Never write in the plugin folder itself (it is a
+    # git checkout: a changed file stops the next oc-plugin update).
     if [ -x "$PYTHON" ] && [ -f "$PLUGIN_DIR/scripts/oc_navi.py" ]; then
         OC_NAVI_HOST="$SOC_IP" "$PYTHON" -I "$PLUGIN_DIR/scripts/oc_navi.py" add "OC WireGuard" 8792 "/" "$ICON" 93 ||
             echo "[OC WireGuard] WARNING: Mainsail menu not changed."

@@ -16,12 +16,15 @@
 # OC_PEER_OUT=file: the answers are written there (PEER=yes|no|skip HOST= USER= PORT= SSH=1), to not ask them twice.
 set -u
 
+HERE="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
+# a different file mode here is not a local change: it must never stop the next "git pull" of oc-plugin update
+[ ! -d "$HERE/.git" ] || git -C "$HERE" config core.fileMode false 2>/dev/null || true
+
 [ "${OC_NO_PEER:-}" != 1 ] && [ "${OC_MDNS_NO_PEER:-}" != 1 ] && [ "${OC_WG_NO_PEER:-}" != 1 ] || exit 0
 
 UPDATE=0; [ "${2:-}" != --update ] || UPDATE=1
 GIT="${OC_PEER_GIT:-https://github.com/pappicio}"
 SOC_ROOT=/usr/data/opencreator
-HERE="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 PATH="$PATH:/usr/local/bin:/opt/bin:/opt/sbin"; export PATH
 
 if [ -d "$SOC_ROOT" ]; then

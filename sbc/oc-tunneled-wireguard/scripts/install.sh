@@ -6,7 +6,6 @@ PLUGIN_DIR="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 
 [ ! -d /usr/data/opencreator ] || { echo "ERROR: this is the SBC part; on the Creator 5 install oc-wireguard"; exit 1; }
 [ "$(id -u)" != 0 ] || { echo "ERROR: don't run as root (oc-plugin runs it as your user, sudo is asked)"; exit 1; }
-chmod 755 "$PLUGIN_DIR"/scripts/*.sh
 
 # Static SoC IP passed by the Creator installer: mandatory
 if [ -n "${OC_WG_CREATOR_IP:-}" ] && is_ipv4 "$OC_WG_CREATOR_IP"; then

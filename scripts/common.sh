@@ -50,7 +50,6 @@ oc_setup() {
 
     BIN="$PLUGIN_DIR/scripts/oc-wireguard"
     [ -f "$BIN" ] || { echo "[OC WireGuard] ERROR: native binary missing: $BIN (run 'make' first)."; exit 1; }
-    chmod 755 "$BIN" "$PLUGIN_DIR/scripts/start.sh" 2>/dev/null || true
 
     # Kernel modules: built for this exact kernel, refuse anything else.
     KREL="$(uname -r)"

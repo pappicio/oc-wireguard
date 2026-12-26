@@ -13,9 +13,10 @@ SRC="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 PLUGINS="${OC_PLUGINS_DIR:-$HOME/printer_data/plugins}"
 
 OC_WG_CREATOR_IP="${1:-}"
+OC_NO_PEER=1
 OC_MDNS_NO_PEER=1        # the mDNS plugin must not offer to install on the Creator: we come from there
 OC_MDNS_CREATOR_IP="$OC_WG_CREATOR_IP"
-export OC_WG_CREATOR_IP OC_MDNS_NO_PEER OC_MDNS_CREATOR_IP
+export OC_NO_PEER OC_WG_CREATOR_IP OC_MDNS_NO_PEER OC_MDNS_CREATOR_IP
 PATH="/usr/local/bin:$PATH"; export PATH
 
 [ "$(id -u)" != 0 ] || { echo "ERROR: log in as the normal user (e.g. pi), not root"; exit 1; }

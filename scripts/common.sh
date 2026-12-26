@@ -112,10 +112,14 @@ oc_sbc() {
     say() { printf '%s\n' "$*" > /dev/tty; printf '%s\n' "$*"; }
     ask() { printf '%s' "$1" > /dev/tty; ANSWER=""; read -r ANSWER < /dev/tty || ANSWER=""; [ -n "$ANSWER" ] || ANSWER="${2:-}"; }
 
+    known() { sed -n "s/^$1=//p" "${OC_PEER_OUT:-/nonexistent}" 2>/dev/null || true; }    # answers given to oc-peer.sh
+    [ "$(known PEER)" != no ] || { echo "[OC WireGuard] No SBC."; return 0; }
+
     say ""
     say "===== SBC (tunneled mode) ====="
     # static IP saved in the plugin settings first, mDNS only as a fallback
-    SBC_IP="$(sed -n 's/^sbc_host=//p' "$DATA_DIR/config" 2>/dev/null | head -n 1)"
+    SBC_IP="$(known HOST)"
+    [ -n "$SBC_IP" ] || SBC_IP="$(sed -n 's/^sbc_host=//p' "$DATA_DIR/config" 2>/dev/null | head -n 1)"
     echo "$SBC_IP" | grep -Eq '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' ||
         SBC_IP="$("$PLUGIN_DIR/scripts/oc-wireguard" --resolve "${SBC_IP:-$SBC_HOSTNAME}" 2>/dev/null || true)"
     if [ -n "$SBC_IP" ]; then
@@ -127,11 +131,11 @@ oc_sbc() {
     fi
     case "$ANSWER" in y|Y|yes|YES|Yes|s|S|si|SI) ;; *) say "SBC part skipped."; return 0 ;; esac
 
-    ask "SBC IP address [$SBC_IP]: " "$SBC_IP"
-    SSH_HOST="$ANSWER"
+    SSH_HOST="$(known HOST)"
+    [ -n "$SSH_HOST" ] || { ask "SBC IP address [$SBC_IP]: " "$SBC_IP"; SSH_HOST="$ANSWER"; }
     [ -n "$SSH_HOST" ] || { say "ERROR: IP address is required. By hand: $MANUAL"; return 0; }
-    ask "SSH port [22]: " "22"; SSH_PORT="$ANSWER"
-    ask "SSH username [$SBC_DEFAULT_USER]: " "$SBC_DEFAULT_USER"; SSH_USER="$ANSWER"
+    SSH_PORT="$(known PORT)"; [ -n "$SSH_PORT" ] || { ask "SSH port [22]: " "22"; SSH_PORT="$ANSWER"; }
+    SSH_USER="$(known USER)"; [ -n "$SSH_USER" ] || { ask "SSH username [$SBC_DEFAULT_USER]: " "$SBC_DEFAULT_USER"; SSH_USER="$ANSWER"; }
     if ! echo "$SSH_PORT" | grep -Eq '^[0-9]+$' || [ "$SSH_PORT" -lt 1 ] || [ "$SSH_PORT" -gt 65535 ]; then
         say "ERROR: invalid SSH port."; return 0
     fi

@@ -1,0 +1,263 @@
+#!/bin/sh
+# oc-peer.sh: keeps the two sides of OpenCreator complete. The same file is in every plugin; run by install / update:
+#   sh scripts/oc-peer.sh soc|sbc|any [--update]        (where the plugin runs: elsewhere it does nothing)
+#
+#   Creator 5 (SoC)   opencreator-mdns, api-server
+#   SBC (tunneled)    oc-plugin manager for SBC, oc-tunneled-mode-monitor, oc-tunneled-mdns
+#
+# What is missing here is installed with oc-plugin, what is missing on the other machine over SSH. What is there is
+# never touched. On the Creator it asks if there is an SBC; on the SBC the Creator is always there.
+#
+# No loops: everything installed from here runs with OC_NO_PEER=1, and with it this script does nothing. So a plugin
+# installed by another one never installs anything else, here or on the other machine.
+#
+# It always exits 0: a missing SBC, a wrong password or no network never stop the plugin's own installation.
+# --update asks nothing when the other side is complete, or when "no SBC" was answered at the last install.
+# OC_PEER_OUT=file: the answers are written there (PEER=yes|no|skip HOST= USER= PORT= SSH=1), to not ask them twice.
+set -u
+
+[ "${OC_NO_PEER:-}" != 1 ] && [ "${OC_MDNS_NO_PEER:-}" != 1 ] && [ "${OC_WG_NO_PEER:-}" != 1 ] || exit 0
+
+UPDATE=0; [ "${2:-}" != --update ] || UPDATE=1
+GIT="${OC_PEER_GIT:-https://github.com/pappicio}"
+SOC_ROOT=/usr/data/opencreator
+HERE="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
+PATH="$PATH:/usr/local/bin:/opt/bin:/opt/sbin"; export PATH
+
+if [ -d "$SOC_ROOT" ]; then
+    SIDE=soc
+    PLUGINS="$SOC_ROOT/plugins"; STATE="$SOC_ROOT/.oc-peer"
+    PEER_NAME=SBC; PEER_MDNS=opencreatorsbc.local; PEER_USER=pi
+    PEER_API=/api/sbc-plugins
+    PEER_IDS="oc-plugin-manager-for-SBC oc-tunneled-mode-monitor oc-tunneled-mdns"
+else
+    SIDE=sbc
+    PLUGINS="${OC_PLUGINS_DIR:-$HOME/printer_data/plugins}"; STATE="$HOME/printer_data/.oc-peer"
+    PEER_NAME="Creator 5 (SoC)"; PEER_MDNS=opencreatorsoc.local; PEER_USER=opencreator
+    PEER_API=/api/plugins
+    PEER_IDS="opencreator-mdns api-server"
+fi
+case "${1:-any}" in any|"$SIDE") ;; *) exit 0 ;; esac
+if ( : < /dev/tty > /dev/tty ) 2>/dev/null; then TTY=1; else TTY=0; fi
+
+# oc-plugin shows the output of the scripts only at the end: what must be seen now goes to the terminal
+say() { if [ "$TTY" = 1 ]; then printf '%s\n' "$*" > /dev/tty; fi; printf '%s\n' "$*"; }
+ask() {
+    if [ -n "$2" ]; then printf '%s [%s]: ' "$1" "$2" > /dev/tty; else printf '%s: ' "$1" > /dev/tty; fi
+    ANSWER=""; read -r ANSWER < /dev/tty || ANSWER=""
+    [ -n "$ANSWER" ] || ANSWER="$2"
+}
+remember() { printf '%s\n' "$1" > "$STATE" 2>/dev/null || true; }
+finish() {
+    [ -z "${OC_PEER_OUT:-}" ] || printf 'PEER=%s\nHOST=%s\nUSER=%s\nPORT=%s\nSSH=%s\n' \
+        "$1" "${P_HOST:-}" "${P_USER:-}" "${P_PORT:-}" "${P_SSH:-}" > "$OC_PEER_OUT" 2>/dev/null || true
+    exit 0
+}
+
+PY=""
+for p in /usr/data/python-hf/bin/python3 python3; do
+    if command -v "$p" >/dev/null 2>&1; then PY="$p"; break; fi
+done
+
+# probe HOST: complete | missing ID... | down      (the dashboard on port 8765 lists the installed plugins)
+probe() {
+    [ -n "$PY" ] || { echo down; return 0; }
+    # shellcheck disable=SC2086
+    "$PY" -I - "$1" "$PEER_API" $PEER_IDS 2>/dev/null <<'EOF' || echo down
+import json, sys, urllib.request
+with urllib.request.urlopen("http://%s:8765%s" % tuple(sys.argv[1:3]), timeout=8) as r:
+    have = {p.get("id") for p in json.load(r)["plugins"] if p.get("installed", True)}
+print(" ".join(["missing"] + [i for i in sys.argv[3:] if i not in have]) if set(sys.argv[3:]) - have else "complete")
+EOF
+}
+# busy HOST: true while that machine's Moonraker says a print is running
+busy() {
+    [ -n "$PY" ] || return 1
+    "$PY" -I - "$1" 2>/dev/null <<'EOF'
+import json, sys, urllib.request
+with urllib.request.urlopen("http://%s:7125/printer/objects/query?print_stats=state" % sys.argv[1], timeout=4) as r:
+    sys.exit(json.load(r)["result"]["status"]["print_stats"]["state"] not in ("printing", "paused"))
+EOF
+}
+limit() { if command -v timeout >/dev/null 2>&1; then timeout "$@"; else shift; "$@"; fi; }
+first_ip() { grep -Eo '[0-9]{1,3}(\.[0-9]{1,3}){3}' | grep -v '^127\.' | head -n 1; }
+# IP of the other machine: mDNS first, then what the other plugins already know
+find_peer() {
+    ip=""
+    if command -v avahi-resolve-host-name >/dev/null 2>&1; then
+        ip="$(limit 6 avahi-resolve-host-name -4 "$PEER_MDNS" 2>/dev/null | first_ip)"
+    fi
+    if [ -z "$ip" ] && command -v resolvectl >/dev/null 2>&1; then
+        ip="$(limit 6 resolvectl query -4 --legend=no "$PEER_MDNS" 2>/dev/null | first_ip)"
+    fi
+    if [ -z "$ip" ] && command -v getent >/dev/null 2>&1; then
+        ip="$(limit 6 getent ahostsv4 "$PEER_MDNS" 2>/dev/null | first_ip)"
+    fi
+    if [ -z "$ip" ]; then
+        for f in "$SOC_ROOT/api-server.json" "$HOME/printer_data/config/config.json"; do
+            [ -f "$f" ] || continue
+            ip="$(sed -n 's/.*"\(remote_host\|creator_ip\)"[^"]*"\([^"]*\)".*/\2/p' "$f" 2>/dev/null | first_ip)"
+            [ -z "$ip" ] || break
+        done
+    fi
+    printf '%s\n' "$ip"
+}
+
+# need ID: installs a plugin on this machine if it is missing
+need() {
+    [ ! -f "$PLUGINS/$1/opencreator-plugin.json" ] || return 0
+    [ "$PLUGINS/$1" != "$HERE" ] || return 0
+    ocp="$(command -v oc-plugin 2>/dev/null)" || ocp="$SOC_ROOT/plugin-manager/oc-plugin"
+    [ -f "$ocp" ] || { say "WARNING: oc-plugin not found, $1 not installed."; return 0; }
+    say ">>> $1 is missing here: installing it"
+    if [ "$TTY" = 1 ]; then
+        OC_NO_PEER=1 OC_MDNS_NO_PEER=1 OC_WG_NO_PEER=1 sh "$ocp" install "$GIT/$1.git" < /dev/tty > /dev/tty 2>&1
+    else
+        OC_NO_PEER=1 OC_MDNS_NO_PEER=1 OC_WG_NO_PEER=1 sh "$ocp" install "$GIT/$1.git" < /dev/null 2>&1
+    fi || say "WARNING: $1 not installed. By hand: oc-plugin install $GIT/$1.git"
+}
+
+# The two scripts below run on the other machine. No single quotes inside: they travel as one SSH command.
+# shellcheck disable=SC2016
+ON_SBC='
+export OC_NO_PEER=1 OC_MDNS_NO_PEER=1 OC_WG_NO_PEER=1 PATH="/usr/local/bin:$PATH"
+[ ! -d /usr/data/opencreator ] || { echo "ERROR: this is the Creator, not the SBC"; exit 1; }
+[ "$(id -u)" != 0 ] || { echo "ERROR: log in as the normal user (for example pi), not as root"; exit 1; }
+RC=0
+if command -v oc-plugin >/dev/null 2>&1; then
+    echo "[OK] oc-plugin manager for SBC"
+else
+    echo ">>> installing the oc-plugin manager for SBC"
+    command -v git >/dev/null 2>&1 || { sudo apt-get update; sudo apt-get install -y git; }
+    D="$HOME/oc-plugin-manager-for-SBC"
+    if [ -d "$D/.git" ]; then git -C "$D" pull --ff-only; else rm -rf "$D"; git clone "$GIT/oc-plugin-manager-for-SBC-.git" "$D"; fi
+    sh "$D/install.sh"
+    command -v oc-plugin >/dev/null 2>&1 || { echo "ERROR: oc-plugin manager not installed"; exit 1; }
+fi
+for id in oc-tunneled-mode-monitor oc-tunneled-mdns; do
+    if [ -f "$HOME/printer_data/plugins/$id/opencreator-plugin.json" ]; then echo "[OK] $id"; continue; fi
+    echo ">>> installing $id"
+    oc-plugin install "$GIT/$id.git" || { echo "ERROR: $id not installed"; RC=1; }
+done
+exit $RC'
+# mDNS first: api-server does not install without it
+# shellcheck disable=SC2016
+ON_SOC='
+export OC_NO_PEER=1 OC_MDNS_NO_PEER=1 OC_WG_NO_PEER=1 PATH="$PATH:/opt/bin:/opt/sbin:/usr/local/bin:/usr/bin:/bin"
+[ -d /usr/data/opencreator ] || { echo "ERROR: OpenCreator not found, is this the Creator 5?"; exit 1; }
+OCP=/usr/data/opencreator/plugin-manager/oc-plugin
+[ -f "$OCP" ] || { echo "ERROR: oc-plugin not found: update OpenCreator"; exit 1; }
+RC=0; SU=""
+[ "$(id -u)" = 0 ] || SU="sudo env PATH=$PATH OC_NO_PEER=1 OC_MDNS_NO_PEER=1 OC_WG_NO_PEER=1 OC_API_REMOTE_HOST=$OC_API_REMOTE_HOST"
+for id in opencreator-mdns api-server; do
+    if [ -f "/usr/data/opencreator/plugins/$id/opencreator-plugin.json" ]; then echo "[OK] $id"; continue; fi
+    echo ">>> installing $id"
+    $SU sh "$OCP" install "$GIT/$id.git" || { echo "ERROR: $id not installed"; RC=1; }
+done
+exit $RC'
+
+manual() {
+    say "The plugin installation goes on. To complete the $PEER_NAME later, run here:"
+    say "  sh $HERE/scripts/oc-peer.sh"
+    say "or on the $PEER_NAME:"
+    if [ "$SIDE" = soc ]; then
+        say "  curl -fsSL https://raw.githubusercontent.com/pappicio/oc-plugin-manager-for-SBC-/main/install.sh | sh"
+        say "  oc-plugin install $GIT/oc-tunneled-mode-monitor.git"
+        say "  oc-plugin install $GIT/oc-tunneled-mdns.git"
+    else
+        say "  oc-plugin install $GIT/opencreator-mdns.git"
+        say "  oc-plugin install $GIT/api-server.git"
+    fi
+}
+
+# ---- this machine: what does not depend on the other one ------------------------------------------------------
+if busy 127.0.0.1; then
+    say "A print is running: mDNS, API Server and Mode Monitor are not checked now. When it is done: sh $HERE/scripts/oc-peer.sh"
+    finish skip
+fi
+if [ "$SIDE" = soc ]; then
+    need opencreator-mdns
+else
+    need oc-tunneled-mode-monitor
+    need oc-tunneled-mdns
+fi
+
+# ---- the other machine: is it there, and which one ------------------------------------------------------------
+KNOWN="$(cat "$STATE" 2>/dev/null)"
+P_HOST=""; P_USER=""; P_PORT=""; P_SSH=""; WANT=yes
+if [ "$UPDATE" = 1 ] && [ "$KNOWN" = none ]; then
+    echo "No SBC (answered at the last install)."
+    WANT=no
+elif [ "$UPDATE" = 1 ]; then
+    P_HOST="$(find_peer)"
+    FOUND=down; [ -z "$P_HOST" ] || FOUND="$(probe "$P_HOST")"
+    case "$FOUND" in
+        complete) echo "[OK] $PEER_NAME $P_HOST: complete."; WANT=full ;;
+        down) [ "$KNOWN" != ok ] || { echo "$PEER_NAME not answering now: not checked."; WANT=skip; } ;;
+    esac
+fi
+if [ "$WANT" = yes ] && [ "$TTY" != 1 ]; then
+    echo "No terminal: $PEER_NAME not checked. From an SSH terminal: sh $HERE/scripts/oc-peer.sh"
+    WANT=skip
+fi
+if [ "$WANT" = yes ]; then
+    say ""
+    say "===== $PEER_NAME ====="
+    if [ "$SIDE" = soc ]; then
+        ask "Is an SBC (Raspberry, Radxa, Orange Pi...) connected for tunneled mode?" Y/n
+        case "$ANSWER" in n|N|no|NO|No) say "No SBC."; remember none; WANT=no ;; esac
+    fi
+fi
+if [ "$WANT" = yes ]; then
+    if [ -z "$P_HOST" ]; then say "Looking for $PEER_MDNS..."; P_HOST="$(find_peer)"; fi
+    [ -n "$P_HOST" ] || say "$PEER_MDNS not found."
+    ask "$PEER_NAME IP address" "$P_HOST"; P_HOST="$ANSWER"
+    case "$P_HOST" in
+        ''|-*|*[!A-Za-z0-9.-]*) say "ERROR: IP address not valid."; P_HOST=""; manual; WANT=skip ;;
+    esac
+fi
+if [ "$WANT" = yes ]; then
+    if [ "$(probe "$P_HOST")" = complete ]; then
+        say "[OK] $PEER_NAME $P_HOST: everything is already installed."
+        WANT=full
+    elif busy "$P_HOST"; then
+        say "A print is running on the $PEER_NAME: nothing is installed there now. When it is done: sh $HERE/scripts/oc-peer.sh"
+        WANT=skip
+    fi
+fi
+if [ "$WANT" = yes ]; then
+    ask "$PEER_NAME user name" "$PEER_USER"; P_USER="$ANSWER"
+    ask "SSH port" 22; P_PORT="$ANSWER"
+    case "$P_USER" in ''|-*|*[!A-Za-z0-9._-]*) say "ERROR: user name not valid."; P_USER=""; WANT=skip ;; esac
+    case "$P_PORT" in ''|*[!0-9]*|??????*) say "ERROR: SSH port not valid."; P_PORT=""; WANT=skip ;; esac
+    command -v ssh >/dev/null 2>&1 || { say "ERROR: ssh client missing."; WANT=skip; }
+    [ "$WANT" = yes ] || manual
+fi
+
+# ---- api-server: only now, so that it knows the SBC and does not ask for it -----------------------------------
+if [ "$SIDE" = soc ]; then
+    OC_API_REMOTE_HOST="${P_HOST:-none}"; export OC_API_REMOTE_HOST
+    need api-server
+fi
+
+# ---- the other machine, over SSH ------------------------------------------------------------------------------
+if [ "$WANT" = yes ]; then
+    ME="$(ip -4 route get "$P_HOST" 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1)"
+    if [ "$SIDE" = soc ]; then RUN="GIT=$GIT; export OC_MDNS_CREATOR_IP=$ME; $ON_SBC"
+    else RUN="GIT=$GIT; export OC_API_REMOTE_HOST=$ME; $ON_SOC"; fi
+    say ""
+    say "Connecting to $P_USER@$P_HOST:$P_PORT. The password goes to ssh only and is not stored."
+    if ssh -tt -p "$P_PORT" -l "$P_USER" "$P_HOST" "sh -c '$RUN'" < /dev/tty > /dev/tty 2>&1; then
+        say "[OK] $PEER_NAME: complete."
+        P_SSH=1; WANT=full
+    else
+        say "WARNING: $PEER_NAME not completed (see the messages above)."
+        manual; WANT=skip
+    fi
+fi
+
+case "$WANT" in
+    full) remember ok; finish yes ;;
+    no) finish no ;;
+    *) finish skip ;;
+esac

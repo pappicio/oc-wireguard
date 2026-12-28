@@ -1,15 +1,15 @@
 {
-  "id": "oc-tunneled-wireguard",
-  "name": "OpenCreator Tunneled WireGuard (SBC)",
+  "id": "oc-tunneled-wireguard-route",
+  "name": "OC WireGuard route (SBC)",
   "author": "pappicio",
-  "version": "0.1.3",
+  "version": "0.2.0",
   "description": "SBC side of OC WireGuard: keeps the return route 10.87.92.0/24 via the static IP of the Creator 5, so VPN clients reach Mainsail on the SBC in tunneled mode. Installed by oc-wireguard on the Creator over SSH.",
   "requires": {
     "modes": ["sbc"]
   },
   "startup": [
     {
-      "name": "oc-tunneled-wireguard",
+      "name": "oc-tunneled-wireguard-route",
       "exec": "scripts/route-keeper.sh",
       "type": "service"
     }

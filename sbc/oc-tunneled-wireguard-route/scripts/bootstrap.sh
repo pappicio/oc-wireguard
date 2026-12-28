@@ -1,9 +1,9 @@
 #!/bin/sh
 # Run on the SBC (as the normal user) by the Creator's oc-wireguard installer:
-#   sh ~/oc-tunneled-wireguard/scripts/bootstrap.sh <CREATOR_IP>
+#   sh ~/oc-tunneled-wireguard-route/scripts/bootstrap.sh <CREATOR_IP>
 # 1. OC plugin manager for SBC (oc-plugin) if missing
 # 2. oc-tunneled-mdns if missing
-# 3. oc-tunneled-wireguard from this local folder (reinstalled if already there)
+# 3. oc-tunneled-wireguard-route from this local folder (reinstalled if already there)
 set -eu
 
 PM_URL="${OC_PM_URL:-https://github.com/pappicio/oc-plugin-manager-for-SBC-.git}"
@@ -38,10 +38,21 @@ else
     oc-plugin install "$MDNS_URL" || echo "WARNING: oc-tunneled-mdns not installed (the route still works with the saved Creator IP)"
 fi
 
-if have oc-tunneled-wireguard; then
-    echo ">>> oc-tunneled-wireguard already installed: reinstalling from $SRC"
-    oc-plugin remove oc-tunneled-wireguard || true
+# up to 0.1.3 this part was called oc-tunneled-wireguard, the name of the VPN server for the SBC now
+for D in "$HOME/printer_data/plugins" "$HOME/opencreator-plugins" "${OC_PLUGINS_DIR:-/nonexistent}"; do
+    if [ -f "$D/oc-tunneled-wireguard/scripts/route-keeper.sh" ]; then
+        echo ">>> removing the old oc-tunneled-wireguard"
+        oc-plugin remove oc-tunneled-wireguard || true
+    elif [ -d "$D/oc-tunneled-wireguard" ]; then
+        echo "ERROR: this SBC has its own WireGuard server (oc-tunneled-wireguard): one is enough, remove one of the two"
+        exit 1
+    fi
+done
+
+if have oc-tunneled-wireguard-route; then
+    echo ">>> oc-tunneled-wireguard-route already installed: reinstalling from $SRC"
+    oc-plugin remove oc-tunneled-wireguard-route || true
 fi
-echo ">>> installing oc-tunneled-wireguard"
+echo ">>> installing oc-tunneled-wireguard-route"
 oc-plugin install "$SRC"
 echo ">>> SBC done"

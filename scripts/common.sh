@@ -44,7 +44,7 @@ oc_iptables() {
 oc_setup() {
     # Creator 5 only (also in tunneled mode, where oc-plugin reports mode "sbc": no "modes" in the manifest)
     [ -d /usr/data/opencreator ] ||
-        { echo "[OC WireGuard] ERROR: this plugin is for the Creator 5; on the SBC it installs oc-tunneled-wireguard by itself"; exit 1; }
+        { echo "[OC WireGuard] ERROR: this plugin is for the Creator 5; on the SBC: oc-plugin install https://github.com/pappicio/oc-tunneled-wireguard"; exit 1; }
     mkdir -p "$DATA_DIR"
     chmod 700 "$DATA_DIR"
 
@@ -93,9 +93,9 @@ oc_setup() {
 
 # ------------------------------------------------------------------
 # SBC (tunneled mode) over SSH, same flow as opencreator-mdns:
-# copies sbc/oc-tunneled-wireguard to ~/oc-tunneled-wireguard on the SBC and runs
+# copies sbc/oc-tunneled-wireguard-route to ~/oc-tunneled-wireguard-route on the SBC and runs
 # its bootstrap: oc-plugin (if missing) -> oc-tunneled-mdns (if missing) ->
-# oc-plugin install ~/oc-tunneled-wireguard. Skipped with OC_WG_NO_PEER=1.
+# oc-plugin install ~/oc-tunneled-wireguard-route. Skipped with OC_WG_NO_PEER=1.
 # ------------------------------------------------------------------
 # "version SoC-IP SBC-IP" of the SBC part installed last, written only when its installation worked
 oc_sbc_wanted() { echo "$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$SRC/opencreator-plugin.json") $(soc_ip) $1"; }
@@ -113,10 +113,10 @@ EOF
 
 # oc_sbc [--update]: an update does nothing when the SBC part is already right, an install always does it again
 oc_sbc() {
-    SRC="$PLUGIN_DIR/sbc/oc-tunneled-wireguard"
+    SRC="$PLUGIN_DIR/sbc/oc-tunneled-wireguard-route"
     SBC_HOSTNAME="opencreatorsbc.local"
     SBC_DEFAULT_USER="${OC_WG_SBC_USER:-pi}"
-    MANUAL="copy $SRC to ~/oc-tunneled-wireguard on the SBC, then there: sh ~/oc-tunneled-wireguard/scripts/bootstrap.sh"
+    MANUAL="copy $SRC to ~/oc-tunneled-wireguard-route on the SBC, then there: sh ~/oc-tunneled-wireguard-route/scripts/bootstrap.sh"
 
     [ "${OC_WG_NO_PEER:-}" != 1 ] || return 0
     [ -f "$SRC/scripts/bootstrap.sh" ] || { echo "[OC WireGuard] WARNING: SBC part missing in the plugin"; return 0; }
@@ -137,25 +137,25 @@ oc_sbc() {
     echo "$SBC_IP" | grep -Eq '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' ||
         SBC_IP="$("$PLUGIN_DIR/scripts/oc-wireguard" --resolve "${SBC_IP:-$SBC_HOSTNAME}" 2>/dev/null || true)"
     if [ "${1:-}" = --update ] && oc_sbc_current "$SBC_IP"; then
-        say "[OK] SBC $SBC_IP: oc-tunneled-wireguard is up to date."
+        say "[OK] SBC $SBC_IP: oc-tunneled-wireguard-route is up to date."
         return 0
     fi
     # Linked (oc-plugin link): the Mode Monitor of the SBC installs it, no SSH and no password
     SETUP="$(dirname "$PLUGIN_DIR")/api-server/scripts/oc_setup.py"
     if [ -n "$SBC_IP" ] && [ -f "$SETUP" ] && [ -n "$(soc_ip)" ] && "$PYTHON" -I "$SETUP" check "$SBC_IP" 2>/dev/null; then
-        say "Installing oc-tunneled-wireguard on the SBC $SBC_IP, without SSH..."
+        say "Installing oc-tunneled-wireguard-route on the SBC $SBC_IP, without SSH..."
         REF="$(git -C "$PLUGIN_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
         case "$REF" in main|HEAD) REF="" ;; esac
         if "$PYTHON" -I "$SETUP" install oc-wireguard ${REF:+--ref "$REF"} "OC_WG_CREATOR_IP=$(soc_ip)" > /dev/tty 2>&1; then
             oc_sbc_wanted "$SBC_IP" > "$DATA_DIR/sbc_done" 2>/dev/null || true
-            say "[OK] SBC part installed: route 10.87.92.0/24 via $(soc_ip) kept alive by oc-tunneled-wireguard."
+            say "[OK] SBC part installed: route 10.87.92.0/24 via $(soc_ip) kept alive by oc-tunneled-wireguard-route."
             return 0
         fi
         say "It did not work: going on with SSH."
     fi
     if [ -n "$SBC_IP" ]; then
         say "SBC: $SBC_IP"
-        ask "Install/update oc-tunneled-wireguard on the SBC over SSH? [Y/n]: " "y"
+        ask "Install/update oc-tunneled-wireguard-route on the SBC over SSH? [Y/n]: " "y"
     else
         say "No SBC answering as $SBC_HOSTNAME."
         ask "Is an SBC used for tunneled mode? [y/N]: " "n"
@@ -185,14 +185,14 @@ oc_sbc() {
             else "$PYTHON" -c 'import base64,sys;sys.stdout.write(base64.b64encode(sys.stdin.buffer.read()).decode())'; fi; }
     PAYLOAD="$( (cd "$SRC" && tar -cf - .) | gzip -c | b64 )"
     [ -n "$PAYLOAD" ] || { say "ERROR: cannot pack the SBC part. By hand: $MANUAL"; return 0; }
-    REMOTE_DIR='oc-tunneled-wireguard'
+    REMOTE_DIR='oc-tunneled-wireguard-route'
     RUN_CMD="rm -rf $REMOTE_DIR && mkdir -p $REMOTE_DIR && echo $PAYLOAD | base64 -d | tar -xzf - -C $REMOTE_DIR && sh $REMOTE_DIR/scripts/bootstrap.sh $CREATOR_IP"
 
     say "Connecting to $SSH_USER@$SSH_HOST:$SSH_PORT (password is not stored)"
     say ">>> SSH: enter the SBC password, then the sudo password if asked"
     if ssh -tt -p "$SSH_PORT" -l "$SSH_USER" "$SSH_HOST" "$RUN_CMD" < /dev/tty > /dev/tty 2>&1; then
         oc_sbc_wanted "$SSH_HOST" > "$DATA_DIR/sbc_done" 2>/dev/null || true
-        say "[OK] SBC part installed: route 10.87.92.0/24 via $CREATOR_IP kept alive by oc-tunneled-wireguard."
+        say "[OK] SBC part installed: route 10.87.92.0/24 via $CREATOR_IP kept alive by oc-tunneled-wireguard-route."
     else
         say "ERROR: SBC installation failed (SSH, sudo or oc-plugin error). By hand: $MANUAL"
     fi

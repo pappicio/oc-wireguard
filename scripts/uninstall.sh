@@ -21,5 +21,5 @@ if [ -x "$PYTHON" ] && [ -f "$PLUGIN_DIR/scripts/oc_navi.py" ]; then
         echo "[OC WireGuard] WARNING: Mainsail menu not changed."
 fi
 echo "[OC WireGuard] VPN stopped. Kernel modules stay loaded until the next reboot."
-echo "[OC WireGuard] On the SBC remove the route part with: oc-plugin remove oc-tunneled-wireguard"
+echo "[OC WireGuard] On the SBC remove the route part with: oc-plugin remove oc-tunneled-wireguard-route"
 echo "[OC WireGuard] Keys and users kept in $DATA_DIR (delete it to reset)."

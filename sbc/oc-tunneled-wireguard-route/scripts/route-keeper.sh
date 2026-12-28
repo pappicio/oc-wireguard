@@ -10,16 +10,16 @@ while :; do
         CUR="$("$IP_BIN" -4 route show "$VPN_NET" 2>/dev/null | sed -n 's/.* via \([0-9.]*\).*/\1/p' | head -n 1)"
         if [ "$CUR" != "$IP" ]; then
             if sudo -n "$IP_BIN" route replace "$VPN_NET" via "$IP"; then
-                echo "[oc-tunneled-wireguard] route $VPN_NET via $IP"
+                echo "[oc-tunneled-wireguard-route] route $VPN_NET via $IP"
             else
-                echo "[oc-tunneled-wireguard] sudo refused: reinstall the plugin"
+                echo "[oc-tunneled-wireguard-route] sudo refused: reinstall the plugin"
             fi
         elif [ "$LAST" != "$IP" ]; then
-            echo "[oc-tunneled-wireguard] route $VPN_NET via $IP already present"
+            echo "[oc-tunneled-wireguard-route] route $VPN_NET via $IP already present"
         fi
         LAST="$IP"
     elif [ -n "$LAST" ] || [ -z "${WARNED:-}" ]; then
-        echo "[oc-tunneled-wireguard] static SoC IP missing: reinstall from oc-wireguard on the Creator 5"
+        echo "[oc-tunneled-wireguard-route] static SoC IP missing: reinstall from oc-wireguard on the Creator 5"
         WARNED=1; LAST=""
     fi
     sleep 30

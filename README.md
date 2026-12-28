@@ -5,7 +5,13 @@ WireGuard VPN inside the Creator 5 kernel. Native C daemon, web page on port 879
 > **Disclaimer:** use this plugin at your own risk. The author takes no responsibility for any damage to the printer,
 > to prints, to property or to people caused by using it.
 
-SBC part (tunneled): sbc/oc-tunneled-wireguard is copied over SSH by install.sh and installed there with oc-plugin; it keeps the route 10.87.92.0/24 via the Creator.
+**Here or on the SBC?** The same VPN server exists for the SBC too: [oc-tunneled-wireguard](https://github.com/pappicio/oc-tunneled-wireguard),
+where it works with the printer off and nothing runs on the Creator 5. Only one of the two is installed. If there is an SBC the installer
+asks which one; on a printer with 256 MB of memory it proposes the SBC, but this one takes about 0.6 MB and works there too. Users, roles
+and keys can be copied, and the QR codes stay good.
+
+SBC part of this one (tunneled mode): `sbc/oc-tunneled-wireguard-route` keeps the route 10.87.92.0/24 via the Creator (up to 0.7.0 it was
+called `oc-tunneled-wireguard`: the update changes it by itself).
 
 Phase 1: admin login, users (peers) with QR code and .conf, port / endpoint / DNS settings,
 RAM usage shown on the page.
@@ -82,7 +88,7 @@ machines, and installs the missing ones:
 For itself, this plugin also installs or checks:
 
 - Entware `iptables` for the user roles, and the Mainsail menu entry
-- on the SBC, over SSH (it asks first): `oc-tunneled-wireguard`, which keeps the VPN route. At every install; at an update only if it is missing or old, or if the IP of the Creator or of the SBC changed
+- on the SBC, over SSH (it asks first): `oc-tunneled-wireguard-route`, which keeps the VPN route. At every install; at an update only if it is missing or old, or if the IP of the Creator or of the SBC changed
 
 - **At install** it asks if an SBC is connected. If yes, it asks IP address (suggested when `opencreatorsbc.local` answers), user `[pi]`,
   SSH port `[22]` and password. Without an SBC, only the Creator side is installed.

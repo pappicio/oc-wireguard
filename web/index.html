@@ -318,7 +318,7 @@ $('b-pw').onclick=async()=>{
 
 async function screens(){let m;try{m=await api('/api/me')}catch(e){return}
   const b=$('b-screen');b.hidden=!m.screen;if(m.screen){b.href=m.screen;b.textContent=m.screen_name||T('open_screen')}}
-function mainsailUrl(s){if(s.mode==='tunneled')return s.sbc_ip?'http://'+s.sbc_ip+'/':'';return 'http://'+location.hostname+'/'}
+function mainsailUrl(s){if(s.mode==='tunneled')return s.sbc_ip?'http://'+s.sbc_ip+'/':'';const soc=s.soc_ip||s.lan_ip;return soc?'http://'+soc+'/':''}
 function setMode(m){const e=$('mode');if(!m){e.hidden=true;return}e.hidden=false;e.className='badge '+m;e.textContent=m==='tunneled'?'Tunneled':'SoC'}
 function loginTexts(){$('l-title').textContent=T(setupMode?'setup_title':'login');$('l-hint').textContent=setupMode?T('setup_hint'):'';$('l-go').textContent=T(setupMode?'create_admin':'enter')}
 $('lang').onchange=()=>{lang=$('lang').value;try{localStorage.setItem('ocwg_lang',lang)}catch(e){}applyLang();loginTexts();if(st)refresh()};

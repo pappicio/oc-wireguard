@@ -21,7 +21,7 @@ cat > "$TMP" <<EOF
 # oc-tunneled-wireguard route keeper (oc-plugin startup item, runs as $USER_NAME)
 $USER_NAME ALL=(root) NOPASSWD: $IP_BIN route replace $VPN_NET via *, $IP_BIN route del $VPN_NET
 EOF
-CMDS="visudo -cf '$TMP' >/dev/null && install -m 0440 -o root -g root '$TMP' '$SUDOERS'"
+CMDS="$IP_BIN route del $OLD_NET via $(creator_ip) 2>/dev/null; visudo -cf '$TMP' >/dev/null && install -m 0440 -o root -g root '$TMP' '$SUDOERS'"
 if ( : < /dev/tty ) 2>/dev/null; then
     echo ">>> oc-tunneled-wireguard: sudo rule for the VPN route (sudo password if asked)" > /dev/tty
     sudo sh -c "$CMDS" < /dev/tty

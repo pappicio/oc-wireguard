@@ -27,6 +27,7 @@
 #include <sys/time.h>
 #include <sys/wait.h>
 #include <poll.h>
+#include <pthread.h>
 #include <netdb.h>
 #include <time.h>
 #include <unistd.h>
@@ -34,11 +35,12 @@
 #include "wireguard.h"
 #include "qrcodegen.h"
 #include "sha256.h"
+#include "screen.h"
 
-#define VERSION   "0.6.0"
+#define VERSION   "0.7.0"
 #define SCREEN_PORT 8085  /* touchscreen-server */
 #define IFACE     "wg0"
-#define NET_PFX   "10.8.0."   /* phase 1: fixed /24 */
+#define NET_PFX   "10.87.92."   /* fixed /24; 10.8.0. up to 0.6.5, the one of OpenVPN */
 #define MAX_PEERS 64
 #define MAX_REQ   16384
 #define SESS_MAX  8
@@ -53,6 +55,11 @@ typedef struct {
 	char priv[45];      /* client key, kept so the QR can be shown again */
 	long created;
 	int  role;          /* ROLE_VIEWER .. ROLE_ADMIN */
+	int  off;           /* switched off: kept, but WireGuard does not know him */
+	/* not saved, from watch_peers() */
+	int  seen, first, live;
+	unsigned long long rx;
+	long hs, rx_at;
 } peer_t;
 
 /* viewer: live page; operator: + pause/resume/cancel and reprint from history;
@@ -92,6 +99,12 @@ static char last_error[256];
 
 static volatile sig_atomic_t quit;
 
+/* The daemon works in one thread; the one of the touchscreen comes in through the app_* functions. Recursive: what
+ * happypage.c asks for while a request of the web page is handled comes from the same thread. */
+static pthread_mutex_t big;
+static void lock(void) { pthread_mutex_lock(&big); }
+static void unlock(void) { pthread_mutex_unlock(&big); }
+
 static void ip_forward_on(void);
 
 /* ------------------------------------------------------------------ utils */
@@ -101,12 +114,15 @@ static void logm(const char *fmt, ...)
 	va_list ap;
 	time_t t = time(NULL);
 	char ts[32];
-	strftime(ts, sizeof ts, "%Y-%m-%d %H:%M:%S", localtime(&t));
+	struct tm tm;
+	strftime(ts, sizeof ts, "%Y-%m-%d %H:%M:%S", localtime_r(&t, &tm));
+	flockfile(stderr);
 	fprintf(stderr, "[oc-wireguard %s] ", ts);
 	va_start(ap, fmt);
 	vfprintf(stderr, fmt, ap);
 	va_end(ap);
 	fputc('\n', stderr);
+	funlockfile(stderr);
 }
 
 static void seterr(const char *fmt, ...)
@@ -260,8 +276,8 @@ static void save_peers(void)
 	sb_t b = { 0 };
 	sb_add(&b, "", 0);
 	for (int i = 0; i < npeers; i++)
-		sb_printf(&b, "%d|%s|%s|%s|%ld|%s\n", peers[i].id, peers[i].name,
-			  peers[i].pub, peers[i].priv, peers[i].created, role_name[peers[i].role]);
+		sb_printf(&b, "%d|%s|%s|%s|%ld|%s|%s\n", peers[i].id, peers[i].name,
+			  peers[i].pub, peers[i].priv, peers[i].created, role_name[peers[i].role], peers[i].off ? "off" : "on");
 	if (write_file_atomic("peers", b.p ? b.p : "") < 0) seterr("cannot save peers: %s", strerror(errno));
 	free(b.p);
 }
@@ -313,12 +329,14 @@ static void load_config(void)
 	if (!f) return;
 	while (npeers < MAX_PEERS && fgets(line, sizeof line, f)) {
 		line[strcspn(line, "\r\n")] = 0;
-		char *fld[6];
+		char *fld[7];
 		int n = 0;
 		char *s = line, *t;
-		while (n < 6 && (t = strsep(&s, "|"))) fld[n++] = t;
+		while (n < 7 && (t = strsep(&s, "|"))) fld[n++] = t;
 		if (n < 5) continue;
 		peer_t *pe = &peers[npeers];
+		memset(pe, 0, sizeof *pe);
+		pe->off = n > 6 && !strcmp(fld[6], "off");
 		pe->id = atoi(fld[0]);
 		if (pe->id < 2 || pe->id > 254) continue;
 		cpy(pe->name, sizeof pe->name, fld[1]);
@@ -441,6 +459,7 @@ static int apply_device(void)
 	for (int i = 0; i < npeers; i++) {
 		memset(&wp[i], 0, sizeof wp[i]);
 		memset(&wa[i], 0, sizeof wa[i]);
+		if (peers[i].off) continue;
 		if (wg_key_from_base64(wp[i].public_key, peers[i].pub) < 0) continue;
 		wp[i].flags = WGPEER_HAS_PUBLIC_KEY | WGPEER_REPLACE_ALLOWEDIPS;
 		wa[i].family = AF_INET;
@@ -463,6 +482,82 @@ static int apply_device(void)
 	return 0;
 }
 
+static long mono(void)
+{
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec;
+}
+
+/* Only this user is put in or taken away: the others stay connected */
+static int apply_peer(peer_t *p)
+{
+	wg_device dev;
+	wg_peer wp;
+	wg_allowedip wa;
+	char ip[20];
+	if (!cfg.enabled) return 0;
+	memset(&dev, 0, sizeof dev);
+	memset(&wp, 0, sizeof wp);
+	memset(&wa, 0, sizeof wa);
+	cpy(dev.name, sizeof dev.name, IFACE);
+	if (wg_key_from_base64(wp.public_key, p->pub) < 0) { seterr("bad key of '%s'", p->name); return -1; }
+	wp.flags = WGPEER_HAS_PUBLIC_KEY;
+	if (p->off) wp.flags |= WGPEER_REMOVE_ME;
+	else {
+		wp.flags |= WGPEER_REPLACE_ALLOWEDIPS;
+		wa.family = AF_INET;
+		snprintf(ip, sizeof ip, NET_PFX "%d", p->id);
+		inet_pton(AF_INET, ip, &wa.ip4);
+		wa.cidr = 32;
+		wp.first_allowedip = wp.last_allowedip = &wa;
+	}
+	dev.first_peer = dev.last_peer = &wp;
+	int r = wg_set_device(&dev);
+	if (r < 0) return apply_device();   /* the interface was not there */
+	return 0;
+}
+
+static int set_peer_off(peer_t *p, int off)
+{
+	if (p->off == off) return 0;
+	p->off = off;
+	p->seen = p->live = 0;
+	save_peers();
+	logm("user '%s' %s", p->name, off ? "disabled" : "enabled");
+	return apply_peer(p);
+}
+
+/* Who is connected: received bytes grew in the last 40 s (the client configurations have a 25 s keepalive). Until they
+ * grow the first time in front of us, a recent handshake will do. Looked at every 15 s, and when somebody asks. */
+static void watch_peers(const wg_device *dev)
+{
+	long now = mono(), clock = time(NULL);
+	for (int i = 0; i < npeers; i++) {
+		peer_t *p = &peers[i];
+		wg_peer *wp;
+		wg_key k;
+		int there = 0;
+		if (dev && !p->off && wg_key_from_base64(k, p->pub) == 0)
+			wg_for_each_peer(dev, wp) {
+				if (memcmp(wp->public_key, k, sizeof k)) continue;
+				there = 1;
+				if (!p->seen) { p->seen = p->first = 1; p->rx = wp->rx_bytes; p->rx_at = now; }
+				else if (p->rx != wp->rx_bytes) { p->first = 0; p->rx = wp->rx_bytes; p->rx_at = now; }
+				if (wp->last_handshake_time.tv_sec) p->hs = (long)wp->last_handshake_time.tv_sec;
+				p->live = wp->last_handshake_time.tv_sec && now - p->rx_at < 40 && (!p->first || clock - p->hs < 150);
+			}
+		if (!there) p->seen = p->live = 0;
+	}
+}
+
+static void watch(void)
+{
+	wg_device *dev = NULL;
+	if (cfg.enabled) wg_get_device(&dev, IFACE);
+	watch_peers(dev);
+	if (dev) wg_free_device(dev);
+}
 
 /* ------------------------------------------------------------------ mDNS */
 
@@ -1140,13 +1235,15 @@ static void h_password(int fd, req_t *r)
 	json_msg(fd, 200, "ok", "credentials updated");
 }
 
-static void h_status(int fd)
+static peer_t *req_peer(const req_t *r);
+static void h_status(int fd, req_t *r)
 {
 	wg_device *dev = NULL;
 	char pub[45], ep[160], lip[48];
 	sb_t b = { 0 };
 
 	if (cfg.enabled) wg_get_device(&dev, IFACE);
+	watch_peers(dev);
 	srv_pub(pub);
 	endpoint_str(ep, sizeof ep);
 	lan_ip(lip, sizeof lip);
@@ -1171,7 +1268,7 @@ static void h_status(int fd)
 
 	for (int i = 0; i < npeers; i++) {
 		peer_t *p = &peers[i];
-		long hs = 0;
+		long hs = p->hs;
 		unsigned long long rx = 0, tx = 0;
 		char epst[64] = "";
 		if (dev) {
@@ -1180,7 +1277,6 @@ static void h_status(int fd)
 			if (wg_key_from_base64(k, p->pub) == 0)
 				wg_for_each_peer(dev, wp) {
 					if (memcmp(wp->public_key, k, sizeof k)) continue;
-					hs = (long)wp->last_handshake_time.tv_sec;
 					rx = wp->rx_bytes; tx = wp->tx_bytes;
 					if (wp->endpoint.addr.sa_family == AF_INET) {
 						char a[32];
@@ -1191,13 +1287,15 @@ static void h_status(int fd)
 		}
 		sb_printf(&b, "%s{\"id\":%d,\"ip\":\"" NET_PFX "%d\",\"name\":", i ? "," : "", p->id, p->id);
 		sb_json_str(&b, p->name);
-		sb_printf(&b, ",\"role\":\"%s\"", role_name[p->role]);
+		sb_printf(&b, ",\"role\":\"%s\",\"on\":%s,\"connected\":%s", role_name[p->role],
+			  p->off ? "false" : "true", p->live ? "true" : "false");
 		sb_printf(&b, ",\"created\":%ld,\"handshake\":%ld,\"rx\":%llu,\"tx\":%llu,\"endpoint\":",
 			  p->created, hs, rx, tx);
 		sb_json_str(&b, epst);
 		sb_add(&b, "}", 1);
 	}
-	sb_printf(&b, "],\"now\":%ld}", (long)time(NULL));
+	peer_t *me = req_peer(r);
+	sb_printf(&b, "],\"you\":%d,\"now\":%ld}", me ? me->id : 0, (long)time(NULL));
 	if (dev) wg_free_device(dev);
 	respond_json(fd, 200, &b);
 	free(b.p);
@@ -1268,6 +1366,7 @@ static void h_peer_add(int fd, req_t *r)
 	save_peers();
 	apply_device();
 	logm("peer '%s' added (" NET_PFX "%d)", name, id);
+	screen_added(id);
 	sb_t b = { 0 };
 	sb_printf(&b, "{\"ok\":true,\"id\":%d}", id);
 	respond_json(fd, 200, &b);
@@ -1286,6 +1385,7 @@ static void h_peer_del(int fd, req_t *r)
 		npeers--;
 		save_peers();
 		apply_device();
+		screen_gone(id);
 		json_msg(fd, 200, "ok", "user deleted");
 		return;
 	}
@@ -1727,6 +1827,81 @@ static void h_peer_role(int fd, req_t *r)
 	json_msg(fd, 200, "ok", "role updated");
 }
 
+static void h_peer_enable(int fd, req_t *r)
+{
+	char ids[16], on[8];
+	form_get(r->body, r->body_len, "id", ids, sizeof ids);
+	form_get(r->body, r->body_len, "on", on, sizeof on);
+	peer_t *p = find_peer(atoi(ids));
+	if (!p) { json_msg(fd, 404, "error", "user not found"); return; }
+	if (strcmp(on, "0") && strcmp(on, "1")) { json_msg(fd, 400, "error", "on or off?"); return; }
+	if (set_peer_off(p, on[0] == '0') < 0) { json_msg(fd, 500, "error", last_error); return; }
+	json_msg(fd, 200, "ok", on[0] == '1' ? "user enabled" : "user disabled");
+}
+
+/* the page on the touchscreen: the choice */
+static void h_screen(int fd, req_t *r, int post)
+{
+	int code = 200;
+	char *t = post ? screen_post(r->body, r->body_len, &code) : screen_get();
+	respond(fd, code, "application/json", NULL, t, strlen(t));
+	free(t);
+}
+
+/* ------------------------------------------- for the touchscreen (screen.h) */
+
+int app_users(app_user *u, int max)
+{
+	long now = time(NULL);
+	int n = 0;
+	lock();
+	watch();
+	for (; n < npeers && n < max; n++) {
+		peer_t *p = &peers[n];
+		u[n].id = p->id;
+		cpy(u[n].name, sizeof u[n].name, p->name);
+		u[n].on = !p->off;
+		u[n].live = p->live;
+		u[n].ago = !p->hs ? -1 : now > p->hs ? now - p->hs : 0;
+	}
+	unlock();
+	return n;
+}
+
+int app_vpn(char *why, size_t n)
+{
+	wg_device *dev = NULL;
+	lock();
+	int r = !cfg.enabled ? 0 : wg_get_device(&dev, IFACE) == 0 && dev ? 1 : -1;
+	cpy(why, n, last_error[0] ? last_error : IFACE " is not there");
+	if (dev) wg_free_device(dev);
+	unlock();
+	return r;
+}
+
+int app_user_set(int id, int on, char *err, size_t n)
+{
+	lock();
+	peer_t *p = find_peer(id);
+	int r = p ? set_peer_off(p, !on) : -1;
+	if (r < 0) cpy(err, n, p ? last_error : "User not found");
+	unlock();
+	return r;
+}
+
+int app_moonraker(char *url, size_t n)
+{
+	const char *e = getenv("OC_MOONRAKER");         /* tests */
+	if (e && *e) { cpy(url, n, e); return 0; }
+	lock();
+	const char *h = moon_host();
+	if (h) snprintf(url, n, "http://%s:7125", h);
+	unlock();
+	return h ? 0 : -1;
+}
+
+void app_log(const char *text) { logm("%s", text); }
+
 static void h_file(int fd, const char *name)
 {
 	char p[300];
@@ -1742,6 +1917,7 @@ static void h_file(int fd, const char *name)
 	free(b.p);
 }
 
+static void serve(int fd, req_t *q);
 static void handle(int fd, struct sockaddr_in *peer)
 {
 	static char buf[MAX_REQ];
@@ -1749,6 +1925,14 @@ static void handle(int fd, struct sockaddr_in *peer)
 	memset(&r, 0, sizeof r);
 	inet_ntop(AF_INET, &peer->sin_addr, r.ip, sizeof r.ip);
 	if (read_request(fd, buf, &r) < 0) return;
+	lock();
+	serve(fd, &r);
+	unlock();
+}
+
+static void serve(int fd, req_t *q)
+{
+	req_t r = *q;
 
 	int get = !strcmp(r.method, "GET"), post = !strcmp(r.method, "POST");
 
@@ -1785,7 +1969,7 @@ static void handle(int fd, struct sockaddr_in *peer)
 	if (strncmp(r.path, "/api/", 5)) { respond(fd, 404, "text/plain", NULL, "not found", 9); return; }
 	if (!logged_in(&r)) { json_msg(fd, 401, "error", "login required"); return; }
 
-	if (get && !strcmp(r.path, "/api/status")) h_status(fd);
+	if (get && !strcmp(r.path, "/api/status")) h_status(fd, &r);
 	else if (post && !strcmp(r.path, "/api/settings")) h_settings(fd, &r);
 	else if (post && !strcmp(r.path, "/api/password")) h_password(fd, &r);
 	else if (post && !strcmp(r.path, "/api/peer/add")) h_peer_add(fd, &r);
@@ -1793,6 +1977,8 @@ static void handle(int fd, struct sockaddr_in *peer)
 	else if (get && !strcmp(r.path, "/api/peer/conf")) h_peer_conf(fd, &r);
 	else if (get && !strcmp(r.path, "/api/peer/qr")) h_peer_qr(fd, &r);
 	else if (post && !strcmp(r.path, "/api/peer/role")) h_peer_role(fd, &r);
+	else if (post && !strcmp(r.path, "/api/peer/enable")) h_peer_enable(fd, &r);
+	else if ((get || post) && !strcmp(r.path, "/api/screen")) h_screen(fd, &r, post);
 	else json_msg(fd, 404, "error", "unknown endpoint");
 }
 
@@ -1823,12 +2009,18 @@ int main(int argc, char **argv)
 		else if (!strcmp(argv[i], "--port")) http_port = atoi(argv[++i]);
 		else usage(argv[0]);
 	}
-	umask(077);
+	umask(022); /* the keys are written 0600, in a folder 0700 */
 	mkdir(data_dir, 0700);
 	signal(SIGPIPE, SIG_IGN);
 	signal(SIGTERM, on_sig);
 	signal(SIGINT, on_sig);
 
+	{
+		pthread_mutexattr_t at;
+		pthread_mutexattr_init(&at);
+		pthread_mutexattr_settype(&at, PTHREAD_MUTEX_RECURSIVE);
+		pthread_mutex_init(&big, &at);
+	}
 	load_config();
 	if (!cfg.soc_ip[0]) { /* first start: save the current LAN address as the SoC IP */
 		lan_ip(cfg.soc_ip, sizeof cfg.soc_ip);
@@ -1851,14 +2043,23 @@ int main(int argc, char **argv)
 	sigaction(SIGTERM, &sa, NULL);
 	sigaction(SIGINT, &sa, NULL);
 
-	time_t last_fw = time(NULL);
+	watch();
+	screen_start(data_dir, VERSION);
+
+	long last_fw = mono(), last_watch = last_fw;
 	while (!quit) {
 		struct pollfd pf = { .fd = s, .events = POLLIN };
 		int pr = poll(&pf, 1, 15000);
-		if (time(NULL) - last_fw >= 60) { /* hooks re-checked every minute */
-			last_fw = time(NULL);
+		lock();
+		if (mono() - last_fw >= 60) { /* hooks re-checked every minute */
+			last_fw = mono();
 			if (cfg.enabled) check_firewall();
 		}
+		if (mono() - last_watch >= 14) {
+			last_watch = mono();
+			watch();
+		}
+		unlock();
 		if (pr <= 0) continue;
 		struct sockaddr_in pa;
 		socklen_t pl = sizeof pa;

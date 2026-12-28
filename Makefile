@@ -17,13 +17,14 @@ LDFLAGS += -static
 endif
 
 TARGET  := scripts/oc-wireguard
-SRC     := src/ocwg.c src/wireguard.c src/qrcodegen.c src/sha256.c
+SRC     := src/ocwg.c src/wireguard.c src/qrcodegen.c src/sha256.c \
+           src/screen.c src/happypage.c src/happyscreen.c src/json.c src/util.c
 HDR     := $(wildcard src/*.h)
 
 all: $(TARGET)
 
 $(TARGET): $(SRC) $(HDR)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(SRC)
+	$(CC) $(CFLAGS) -pthread $(LDFLAGS) -o $@ $(SRC) -lm -lpthread
 	$(STRIP) $@
 	chmod 755 $@
 	@ls -l $@

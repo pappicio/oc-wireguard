@@ -5,7 +5,7 @@ WireGuard VPN inside the Creator 5 kernel. Native C daemon, web page on port 879
 > **Disclaimer:** use this plugin at your own risk. The author takes no responsibility for any damage to the printer,
 > to prints, to property or to people caused by using it.
 
-SBC part (tunneled): sbc/oc-tunneled-wireguard is copied over SSH by install.sh and installed there with oc-plugin; it keeps the route 10.8.0.0/24 via the Creator.
+SBC part (tunneled): sbc/oc-tunneled-wireguard is copied over SSH by install.sh and installed there with oc-plugin; it keeps the route 10.87.92.0/24 via the Creator.
 
 Phase 1: admin login, users (peers) with QR code and .conf, port / endpoint / DNS settings,
 RAM usage shown on the page.
@@ -23,8 +23,11 @@ Copy the 8 kernel modules into `modules/` (see modules/README.md) and `oc_navi.p
 2. Add a user: the QR code opens, scan it with the WireGuard app.
 3. Router: forward the UDP port (default 51820) to the SoC IP; set the public IP / DDNS as endpoint (mandatory).
 
-The VPN gives access to 10.8.0.1 (the printer). Roles, spectator page, LAN access and
+The VPN gives access to 10.87.92.1 (the printer). Roles, spectator page, LAN access and
 tunneled mode come in the next phases.
+
+The VPN network is `10.87.92.0/24` (0.7.0). It was `10.8.0.0/24`, the one that OpenVPN uses too: after the update from an
+older version every user has to **scan his QR code again**, once. Names, roles and keys stay.
 
 ## User roles (0.5.0)
 
@@ -47,6 +50,21 @@ Ports are enforced with iptables on wg0 (chains OCWG_IN / OCWG_FWD; iptables fro
 by install.sh if missing). Optional modules `nf_reject_ipv4.ko` + `ipt_REJECT.ko` in `modules/`:
 forbidden ports are refused at once instead of timing out. `/live` = live page, `/admin` = management.
 In tunneled mode live data, camera list and actions use the Moonraker of the SBC.
+
+## Users on and off, and on the touchscreen (0.7.0)
+
+Each user has a tick, **Enabled**: without it he stays in the list with his QR code, but he can no longer connect. New
+users are enabled. Turning one on or off does not touch the connection of the others.
+
+With [HappyScreen](https://opencreatorcfw.github.io/happyscreen/) 0.8.0 or newer (and API Server 1.30.0 or newer) the
+touchscreen can have a **WireGuard** page. Turn on **Add to HappyScreen** in the web page and tick the users you want there,
+on the right; it is saved at once and off until you want it. Each user has a switch and, next to it, whether he is connected
+now. On the screen: **Settings**, **HappyPlugins**, or hold a widget on the home screen and add **WireGuard**.
+
+Who can touch the screen, or reach Moonraker, can use those switches: on the LAN everybody, over the VPN the users with
+**Full control** and **Admin**. No key, QR code or password is on that page.
+
+Tests, on a PC: see the first lines of `tests/test_happyscreen.py`.
 
 ## What it installs or checks
 

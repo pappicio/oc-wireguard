@@ -108,10 +108,14 @@ code{background:#111317;padding:1px 5px;border-radius:4px;font-size:12px}
       <button class="pri" id="b-add" data-i18n="add"></button>
     </div>
     <table>
-      <thead><tr><th data-i18n="name"></th><th data-i18n="role"></th><th data-i18n="vpn_ip"></th><th data-i18n="last_seen"></th><th data-i18n="traffic"></th><th></th></tr></thead>
+      <thead><tr><th data-i18n="col_on"></th><th data-i18n="name"></th><th data-i18n="role"></th><th data-i18n="vpn_ip"></th><th data-i18n="last_seen"></th><th data-i18n="traffic"></th><th></th><th id="hs-col" hidden>HappyScreen</th></tr></thead>
       <tbody id="p-list"></tbody>
     </table>
     <p class="mut" id="p-empty" data-i18n="no_users"></p>
+    <div id="hs-bar" hidden style="margin-top:14px">
+      <label class="sw"><input type="checkbox" id="hs-on"> <span data-i18n="hs_add"></span></label>
+      <p class="mut" id="hs-note" style="margin:6px 0 0"></p>
+    </div>
   </div>
 
   <div class="card">
@@ -155,7 +159,7 @@ code{background:#111317;padding:1px 5px;border-radius:4px;font-size:12px}
 <script>
 const $=id=>document.getElementById(id);
 const L={
-it:{user:'Utente',password:'Password',repeat_pw:'Ripeti password',login:'Accesso',enter:'Entra',
+it:{user:'Utente',col_on:'Attivo',hs_add:'Aggiungi a HappyScreen',hs_off:'Nessuna pagina sullo schermo della stampante.',hs_yes:"La pagina WireGuard è sullo schermo della stampante, con gli utenti spuntati a destra: si vede chi è collegato e si attivano o disattivano da lì. Può farlo chiunque arrivi allo schermo o a Moonraker, quindi anche gli utenti con Controllo completo.",user_on:'Utente attivato',user_off:'Utente disattivato: non può più collegarsi',disabled:'disattivato',connected:'collegato',off_you:'Stai usando la VPN proprio con questo utente: se lo disattivi perdi il collegamento. Continuo?',password:'Password',repeat_pw:'Ripeti password',login:'Accesso',enter:'Entra',
 setup_title:"Primo avvio: crea l'admin",setup_hint:'Scegli utente e password per gestire la VPN.',create_admin:'Crea admin',
 pw_mismatch:'Le password non coincidono',sbc_host:'IP SBC (Raspberry), vuoto = nessuna SBC',howto:'Da fare una volta',howto_static:'Obbligatorio: IP statico (o DHCP riservato sul router) sia sulla Creator 5 (SoC) sia sulla SBC (Raspberry). Se cambiano, reimpostali qui sotto e reinstalla il plugin.',howto_pf:'Sul router apri la porta UDP (port forward da WAN) verso l\'IP SoC:',howto_ep:'In Impostazioni metti come Endpoint (obbligatorio) il tuo IP pubblico, o un servizio DDNS se l\'IP pubblico cambia; poi crea gli utenti e scansiona i QR.',soc_ip:'IP SoC (Creator 5)',ip_note:'IP SoC e IP SBC finiscono nei QR: dal telefono li apri con gli stessi indirizzi di casa. Se IP SBC è vuoto e opencreatorsbc.local risponde, viene compilato da solo.',not_found:'non trovata',open_mainsail:'Apri Mainsail',open_screen:'Schermo',sbc_changed:'IP SBC cambiato: rifai i QR per raggiungerla dalla VPN.',
 'invalid SBC IP':'IP SBC non valido','invalid role':'Ruolo non valido','forbidden':'Non permesso','set the public endpoint first':'Prima metti l\'Endpoint pubblico','endpoint required (public IP or DDNS)':'Endpoint obbligatorio (IP pubblico o DDNS)','invalid SoC IP':'IP SoC non valido',logout:'Esci',status:'Stato',vpn:'VPN',udp_port:'Porta UDP',ep_in_qr:'Endpoint nei QR',
@@ -177,7 +181,7 @@ applied:'Applicato',creds_updated:'Credenziali aggiornate',
 'invalid name (max 32: letters, digits, space . _ -)':'Nome non valido (max 32: lettere, numeri, spazio . _ -)',
 'too many users':'Troppi utenti','no free addresses':'Indirizzi esauriti','user not found':'Utente non trovato','QR too large':'QR troppo grande',
 'login required':'Login richiesto'},
-en:{user:'User',password:'Password',repeat_pw:'Repeat password',login:'Sign in',enter:'Sign in',
+en:{user:'User',col_on:'Enabled',hs_add:'Add to HappyScreen',hs_off:"No page on the printer's touchscreen.",hs_yes:"The WireGuard page is on the printer's touchscreen, with the users ticked on the right: it shows who is connected and turns them on and off. Anybody who can reach the screen or Moonraker can do it, so users with Full control too.",user_on:'User enabled',user_off:'User disabled: he can no longer connect',disabled:'disabled',connected:'connected',off_you:'You are using the VPN with this very user: if you disable it you lose the connection. Go on?',password:'Password',repeat_pw:'Repeat password',login:'Sign in',enter:'Sign in',
 setup_title:'First start: create the admin',setup_hint:'Choose user and password to manage the VPN.',create_admin:'Create admin',
 pw_mismatch:'Passwords do not match',sbc_host:'SBC IP (Raspberry), empty = no SBC',howto:'To do once',howto_static:'Mandatory: static IP (or DHCP reservation on the router) on both the Creator 5 (SoC) and the SBC (Raspberry). If they change, set them again below and reinstall the plugin.',howto_pf:'On the router open the UDP port (port forward from WAN) to the SoC IP:',howto_ep:'In Settings set the Endpoint (required): your public IP, or a DDNS service if your public IP changes; then create users and scan the QR codes.',soc_ip:'SoC IP (Creator 5)',ip_note:'SoC IP and SBC IP go into the QR codes: from the phone you open them with the same home addresses. If SBC IP is empty and opencreatorsbc.local answers, it is filled in automatically.',not_found:'not found',open_mainsail:'Open Mainsail',open_screen:'Screen',logout:'Log out',status:'Status',vpn:'VPN',udp_port:'UDP port',ep_in_qr:'Endpoint in QR codes',
 vpn_net:'VPN network',ram_mod:'Kernel modules RAM',ram_dae:'Daemon RAM',ram_avl:'Printer free RAM',
@@ -197,16 +201,17 @@ function curLang(){if(lang!=='auto')return lang;return (navigator.language||'en'
 function T(k){const d=L[curLang()];return (d&&d[k])||L.en[k]||k}
 function applyLang(){document.querySelectorAll('#p-role option').forEach(o=>o.textContent=T('r_'+o.value));document.documentElement.lang=curLang();document.querySelectorAll('[data-i18n]').forEach(e=>e.innerHTML=T(e.dataset.i18n));$('lang').value=lang}
 
-let rxSeen={},st=null,setupMode=false,curId=0,timer=null;
+let hs=null,st=null,setupMode=false,curId=0,timer=null;
 
 function toast(m,bad){const t=$('toast');t.textContent=m;t.style.color=bad?'var(--bad)':'';t.style.display='block';clearTimeout(t._h);t._h=setTimeout(()=>t.style.display='none',3000)}
 function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function fmtB(n){if(n<1024)return n+' B';if(n<1048576)return(n/1024).toFixed(1)+' KB';if(n<1073741824)return(n/1048576).toFixed(1)+' MB';return(n/1073741824).toFixed(2)+' GB'}
 function ago(ts,now){if(!ts)return'<span class="mut">'+T('never')+'</span>';const d=now-ts;if(d<5)return T('now');if(d<60)return d+T('s_ago');if(d<3600)return Math.floor(d/60)+T('m_ago');if(d<86400)return Math.floor(d/3600)+T('h_ago');return Math.floor(d/86400)+T('d_ago')}
 
-async function api(path,data){
+async function api(path,data,json){
   const o={credentials:'same-origin'};
-  if(data){o.method='POST';o.headers={'Content-Type':'application/x-www-form-urlencoded'};o.body=new URLSearchParams(data).toString()}
+  if(data&&json){o.method='POST';o.headers={'Content-Type':'application/json'};o.body=JSON.stringify(data)}
+  else if(data){o.method='POST';o.headers={'Content-Type':'application/x-www-form-urlencoded'};o.body=new URLSearchParams(data).toString()}
   const r=await fetch(path,o);let j={};try{j=await r.json()}catch(e){}
   if(r.status===401&&path!=='/api/login'){show('login');throw new Error(j.error||'login')}
   if(!r.ok)throw new Error(T(j.error||('error '+r.status)));
@@ -260,18 +265,15 @@ async function refresh(){
   $('s-fw').innerHTML=s.firewall?'<span style="color:var(--ok)">'+T('fw_on')+'</span>':'<span class="err">'+T('fw_off')+(s.fw_msg?': '+esc(s.fw_msg):'')+'</span>';
   if(first){$('c-sbc').value=s.sbc_host;$('c-soc').value=s.soc_ip;$('c-soc').placeholder=s.lan_ip;$('c-port').value=s.port;$('c-ep').value=s.endpoint;$('c-dns').value=s.dns;$('c-en').checked=s.enabled;$('a-user').value=s.admin_user}
   $('p-empty').hidden=s.peers.length>0;
+  try{hs=await api('/api/screen')}catch(e){hs=null}
+  showScreen();
   const ae=document.activeElement;if(ae&&ae.closest&&ae.closest('#p-list select'))return; /* don't close an open role menu */
   $('p-list').innerHTML=s.peers.map(p=>{
-    /* connected = received bytes grew in the last 40 s (the QR codes have a 25 s keepalive);
-       before two samples, fall back to a recent handshake */
-    const seen=rxSeen[p.id];
-    if(!seen||seen.rx!==p.rx)rxSeen[p.id]={rx:p.rx,t:Date.now(),first:!seen};
-    const r=rxSeen[p.id];
-    const live=r.first?(p.handshake&&s.now-p.handshake<40):(Date.now()-r.t<40000&&p.handshake>0);
-    return `<tr><td><span class="dot ${live?'on':''}"></span>${esc(p.name)}</td><td><select class="rsel" data-role="${p.id}">${['viewer','operator','full','admin'].map(r=>`<option value="${r}" ${p.role===r?'selected':''}>${T('r_'+r)}</option>`).join('')}</select></td><td>${p.ip}</td>
+    return `<tr${p.on?'':' style="opacity:.55"'}><td><input type="checkbox" data-on="${p.id}" ${p.on?'checked':''}></td>
+    <td><span class="dot ${p.connected?'on':p.on?'':'off'}" title="${T(p.connected?'connected':p.on?'':'disabled')}"></span>${esc(p.name)}</td><td><select class="rsel" data-role="${p.id}">${['viewer','operator','full','admin'].map(r=>`<option value="${r}" ${p.role===r?'selected':''}>${T('r_'+r)}</option>`).join('')}</select></td><td>${p.ip}</td>
     <td>${ago(p.handshake,s.now)}${p.endpoint?'<br><span class="mut">'+esc(p.endpoint)+'</span>':''}</td>
     <td>↓${fmtB(p.rx)} ↑${fmtB(p.tx)}</td>
-    <td><div class="acts"><button data-qr="${p.id}">QR</button><button data-dl="${p.id}">.conf</button><button class="del" data-del="${p.id}">${T('del')}</button></div></td></tr>`}).join('');
+    <td><div class="acts"><button data-qr="${p.id}">QR</button><button data-dl="${p.id}">.conf</button><button class="del" data-del="${p.id}">${T('del')}</button></div></td>${hs&&hs.on?`<td><input type="checkbox" data-hs="u${p.id}" ${hs.items.includes('u'+p.id)?'checked':''}></td>`:''}</tr>`}).join('');
 }
 
 $('p-list').onclick=async e=>{
@@ -294,7 +296,14 @@ $('b-add').onclick=async()=>{
   try{const r=await api('/api/peer/add',{name:n,role:$('p-role').value});$('p-name').value='';await refresh();const p=st.peers.find(x=>x.id==r.id);if(p)openQR(p)}
   catch(e){toast(e.message,1)}
 };
-$('p-list').onchange=async e=>{const sel=e.target.closest('select[data-role]');if(!sel)return;try{await api('/api/peer/role',{id:sel.dataset.role,role:sel.value});toast(T('role_set'));refresh()}catch(err){toast(err.message,1);refresh()}};
+async function setScreen(change){try{hs=await api('/api/screen',change,1);setTimeout(()=>refresh(),3000)}catch(e){toast(e.message,1)}refresh()}
+function showScreen(){$('hs-bar').hidden=!hs;$('hs-col').hidden=!(hs&&hs.on);if(!hs)return;$('hs-on').checked=hs.on;$('hs-note').textContent=hs.on?T('hs_yes')+(hs.note?' '+hs.note:''):T('hs_off')}
+$('hs-on').onchange=()=>setScreen({on:$('hs-on').checked});
+$('p-list').onchange=async e=>{
+const h=e.target.closest('[data-hs]');if(h){const other=hs.items.filter(x=>x!==h.dataset.hs);return setScreen({items:h.checked?other.concat(h.dataset.hs):other})}
+const o=e.target.closest('[data-on]');if(o){if(!o.checked&&st.you==o.dataset.on&&!confirm(T('off_you'))){o.checked=true;return}
+try{await api('/api/peer/enable',{id:o.dataset.on,on:o.checked?'1':'0'});toast(T(o.checked?'user_on':'user_off'))}catch(err){toast(err.message,1)}return refresh()}
+const sel=e.target.closest('select[data-role]');if(!sel)return;try{await api('/api/peer/role',{id:sel.dataset.role,role:sel.value});toast(T('role_set'));refresh()}catch(err){toast(err.message,1);refresh()}};
 $('p-name').onkeydown=e=>{if(e.key==='Enter')$('b-add').click()};
 
 $('b-save').onclick=async()=>{

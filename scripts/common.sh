@@ -148,7 +148,7 @@ oc_sbc() {
         case "$REF" in main|HEAD) REF="" ;; esac
         if "$PYTHON" -I "$SETUP" install oc-wireguard ${REF:+--ref "$REF"} "OC_WG_CREATOR_IP=$(soc_ip)" > /dev/tty 2>&1; then
             oc_sbc_wanted "$SBC_IP" > "$DATA_DIR/sbc_done" 2>/dev/null || true
-            say "[OK] SBC part installed: route 10.8.0.0/24 via $(soc_ip) kept alive by oc-tunneled-wireguard."
+            say "[OK] SBC part installed: route 10.87.92.0/24 via $(soc_ip) kept alive by oc-tunneled-wireguard."
             return 0
         fi
         say "It did not work: going on with SSH."
@@ -192,7 +192,7 @@ oc_sbc() {
     say ">>> SSH: enter the SBC password, then the sudo password if asked"
     if ssh -tt -p "$SSH_PORT" -l "$SSH_USER" "$SSH_HOST" "$RUN_CMD" < /dev/tty > /dev/tty 2>&1; then
         oc_sbc_wanted "$SSH_HOST" > "$DATA_DIR/sbc_done" 2>/dev/null || true
-        say "[OK] SBC part installed: route 10.8.0.0/24 via $CREATOR_IP kept alive by oc-tunneled-wireguard."
+        say "[OK] SBC part installed: route 10.87.92.0/24 via $CREATOR_IP kept alive by oc-tunneled-wireguard."
     else
         say "ERROR: SBC installation failed (SSH, sudo or oc-plugin error). By hand: $MANUAL"
     fi

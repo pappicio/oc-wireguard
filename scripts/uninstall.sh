@@ -3,6 +3,8 @@ set -eu
 PLUGIN_DIR="${OC_PLUGIN_DIR:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}"
 . "$PLUGIN_DIR/scripts/common.sh"
 
+SCREEN_CMD=/usr/data/opencreator/bridge/cmd/oc-happyscreen      # its page on the touchscreen
+[ ! -x "$SCREEN_CMD" ] || "$SCREEN_CMD" --own remove oc-wireguard || true
 pkill -f "scripts/oc-wireguard" 2>/dev/null || true
 ip link del wg0 2>/dev/null || true
 # user-role firewall chains

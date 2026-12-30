@@ -2,6 +2,8 @@
 
 WireGuard VPN inside the Creator 5 kernel. Native C daemon, web page on port 8792.
 
+![The page: status, users and roles](docs/page.png)
+
 > **Disclaimer:** use this plugin at your own risk. The author takes no responsibility for any damage to the printer,
 > to prints, to property or to people caused by using it.
 

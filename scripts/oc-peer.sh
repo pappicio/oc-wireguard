@@ -6,7 +6,7 @@
 #   SBC (tunneled)    oc-plugin manager for SBC, oc-tunneled-mode-monitor, oc-tunneled-mdns
 #
 # What is missing here is installed with oc-plugin, what is missing on the other machine over SSH. What is there is
-# never touched. On the Creator it asks if there is an SBC; on the SBC the Creator is always there.
+# updated, only when its repository has a newer version; never during a print. On the Creator it asks if there is an SBC; on the SBC the Creator is always there.
 #
 # No loops: everything installed from here runs with OC_NO_PEER=1, and with it this script does nothing. So a plugin
 # installed by another one never installs anything else, here or on the other machine.
@@ -64,16 +64,83 @@ for p in /usr/data/python-hf/bin/python3 python3; do
     if command -v "$p" >/dev/null 2>&1; then PY="$p"; break; fi
 done
 
-# probe HOST: complete | missing ID... | down      (the dashboard on port 8765 lists the installed plugins)
+# newest: "ID=VERSION ..." of the repositories, asked once in 10 minutes (an update of all the plugins runs this many times).
+# No network: empty, and nothing counts as old.
+newest() {
+    [ -n "$PY" ] || return 0
+    "$PY" -I - "$STATE.versions" "$GIT" 2>/dev/null <<'EOF' || true
+import json, os, re, sys, time, urllib.request
+path, git = sys.argv[1:3]
+ok = re.compile(r"^[0-9]+(\.[0-9]+)*$")
+try:
+    if 0 <= time.time() - os.path.getmtime(path) < 600:
+        with open(path) as f:
+            print(f.read().strip())
+        sys.exit(0)
+except OSError:
+    pass
+raw = git.replace("https://github.com/", "https://raw.githubusercontent.com/")
+found = []
+for name in ("opencreator-mdns", "api-server", "oc-tunneled-mode-monitor", "oc-tunneled-mdns"):
+    try:
+        with urllib.request.urlopen("%s/%s/main/opencreator-plugin.json" % (raw, name), timeout=8) as r:
+            version = str(json.loads(r.read().decode("utf-8-sig"))["version"])
+        if ok.match(version):
+            found.append("%s=%s" % (name, version))
+    except Exception:
+        if not found:
+            break           # no network: not one timeout for each
+print(" ".join(found))
+if found:
+    with open(path, "w") as f:
+        f.write(" ".join(found) + "\n")
+EOF
+}
+# older ID VERSION: true when the repository has a newer one
+older() {
+    [ -n "$PY" ] && [ -n "$2" ] || return 1
+    # shellcheck disable=SC2086
+    "$PY" -I - "$1" "$2" $NEWEST 2>/dev/null <<'EOF'
+import sys
+new = dict(x.split("=", 1) for x in sys.argv[3:]).get(sys.argv[1])
+num = lambda v: [int(n) for n in v.split(".")]
+sys.exit(not (new and num(new) > num(sys.argv[2])))
+EOF
+}
+# probe HOST: complete | todo ID... | down      (missing or old; the dashboard on port 8765 lists the installed plugins)
 probe() {
     [ -n "$PY" ] || { echo down; return 0; }
     # shellcheck disable=SC2086
-    "$PY" -I - "$1" "$PEER_API" $PEER_IDS 2>/dev/null <<'EOF' || echo down
+    "$PY" -I - "$1" "$PEER_API" "$NEWEST" $PEER_IDS 2>/dev/null <<'EOF' || echo down
 import json, sys, urllib.request
-with urllib.request.urlopen("http://%s:8765%s" % tuple(sys.argv[1:3]), timeout=8) as r:
-    have = {p.get("id") for p in json.load(r)["plugins"] if p.get("installed", True)}
-print(" ".join(["missing"] + [i for i in sys.argv[3:] if i not in have]) if set(sys.argv[3:]) - have else "complete")
+host, api, new, ids = sys.argv[1], sys.argv[2], dict(x.split("=", 1) for x in sys.argv[3].split()), sys.argv[4:]
+def ask(path):
+    with urllib.request.urlopen("http://%s:8765%s" % (host, path), timeout=8) as r:
+        return {p.get("id"): p.get("version") for p in json.load(r)["plugins"] if p.get("installed", True)}
+have = ask(api)
+if api == "/api/plugins" and any(i in have and not have[i] for i in ids):
+    try:
+        have.update({i: v for i, v in ask("/api/plugins/report").items() if i in have and v})
+    except Exception:
+        pass
+def old(i):
+    try:
+        return [int(n) for n in new[i].split(".")] > [int(n) for n in have[i].split(".")]
+    except (KeyError, AttributeError, ValueError):
+        return False            # not known: not old
+todo = [i for i in ids if i not in have or old(i)]
+print(" ".join(["todo"] + todo) if todo else "complete")
 EOF
+}
+# the same, after an installation there: its server may be starting again
+probe_again() {
+    n=0
+    while :; do
+        got="$(probe "$1")"; n=$((n + 1))
+        [ "$got" = down ] && [ "$n" -lt 6 ] || break
+        sleep 3
+    done
+    printf '%s\n' "$got"
 }
 # busy HOST: true while that machine's Moonraker says a print is running
 busy() {
@@ -108,22 +175,29 @@ find_peer() {
     printf '%s\n' "$ip"
 }
 
+# have ID: its folder, false when it is not installed
 have() {
-    for d in "$PLUGINS" ${PLUGINS_TOO:-}; do [ ! -f "$d/$1/opencreator-plugin.json" ] || return 0; done
+    for d in "$PLUGINS" ${PLUGINS_TOO:-}; do [ ! -f "$d/$1/opencreator-plugin.json" ] || { printf '%s\n' "$d/$1"; return 0; }; done
     return 1
 }
-# need ID: installs a plugin on this machine if it is missing
+# need ID: installs a plugin on this machine if it is missing, updates it if it is old
 need() {
-    ! have "$1" || return 0
-    [ "$PLUGINS/$1" != "$HERE" ] || return 0
-    ocp="$(command -v oc-plugin 2>/dev/null)" || ocp="$SOC_ROOT/plugin-manager/oc-plugin"
-    [ -f "$ocp" ] || { say "WARNING: oc-plugin not found, $1 not installed."; return 0; }
-    say ">>> $1 is missing here: installing it"
-    if [ "$TTY" = 1 ]; then
-        OC_NO_PEER=1 OC_MDNS_NO_PEER=1 OC_WG_NO_PEER=1 sh "$ocp" install "$GIT/$1.git" < /dev/tty > /dev/tty 2>&1
+    [ "$(basename "$HERE")" != "$1" ] || return 0
+    if there="$(have "$1")"; then
+        now="$(sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([0-9.]*\)".*/\1/p' "$there/opencreator-plugin.json" | head -n 1)"
+        older "$1" "$now" || return 0
+        do_it="update $1"; say ">>> $1 $now is old: updating it"
     else
-        OC_NO_PEER=1 OC_MDNS_NO_PEER=1 OC_WG_NO_PEER=1 sh "$ocp" install "$GIT/$1.git" < /dev/null 2>&1
-    fi || say "WARNING: $1 not installed. By hand: oc-plugin install $GIT/$1.git"
+        do_it="install $GIT/$1.git"; say ">>> $1 is missing here: installing it"
+    fi
+    ocp="$(command -v oc-plugin 2>/dev/null)" || ocp="$SOC_ROOT/plugin-manager/oc-plugin"
+    [ -f "$ocp" ] || { say "WARNING: oc-plugin not found, not done: oc-plugin $do_it"; return 0; }
+    # shellcheck disable=SC2086
+    if [ "$TTY" = 1 ]; then
+        OC_NO_PEER=1 OC_MDNS_NO_PEER=1 OC_WG_NO_PEER=1 sh "$ocp" $do_it < /dev/tty > /dev/tty 2>&1
+    else
+        OC_NO_PEER=1 OC_MDNS_NO_PEER=1 OC_WG_NO_PEER=1 sh "$ocp" $do_it < /dev/null 2>&1
+    fi || say "WARNING: that did not work. By hand: oc-plugin $do_it"
 }
 
 # OC_PEER_KEEP=1 (plugins with more to do there, like oc-link.sh): the SSH connection stays open for a few minutes,
@@ -145,7 +219,7 @@ by_link() {
             [ -f "$f" ] && [ -n "$PY" ] && "$PY" -I "$f" check "$P_HOST" 2>/dev/null || continue
             for id in $(probe "$P_HOST"); do
                 case "$id" in opencreator-mdns|api-server|oc-tunneled-*) ;; *) continue ;; esac
-                say ">>> installing $id on the $PEER_NAME, without SSH: it can take some minutes"
+                say ">>> installing or updating $id on the $PEER_NAME, without SSH: it can take some minutes"
                 "$PY" -I "$f" install "$id" || return 1
             done
             return 0
@@ -153,10 +227,16 @@ by_link() {
     done
     [ "$SIDE" = sbc ] || return 1
     oc-plugin --on printer list >/dev/null 2>&1 || return 1
+    TODO=" $(probe "$P_HOST") "
     for id in $PEER_IDS; do
-        ! oc-plugin --on printer list 2>/dev/null | grep -q "^$id " || continue
-        say ">>> installing $id on the Creator, through the link: it can take some minutes"
-        oc-plugin --on printer install "$id" || return 1
+        if oc-plugin --on printer list 2>/dev/null | grep -q "^$id "; then
+            case "$TODO" in *" $id "*) ;; *) continue ;; esac
+            say ">>> updating $id on the Creator, through the link: it can take some minutes"
+            oc-plugin --on printer update "$id" || return 1
+        else
+            say ">>> installing $id on the Creator, through the link: it can take some minutes"
+            oc-plugin --on printer install "$id" || return 1
+        fi
     done
 }
 
@@ -190,7 +270,10 @@ if ! command -v oc-plugin >/dev/null 2>&1; then
 fi
 for id in oc-tunneled-mode-monitor oc-tunneled-mdns; do
     if [ -f "$HOME/printer_data/plugins/$id/opencreator-plugin.json" ] || [ -f "$HOME/opencreator-plugins/$id/opencreator-plugin.json" ]; then
-        echo "[OK] $id"; continue
+        case " $OLD " in *" $id "*) ;; *) echo "[OK] $id"; continue ;; esac
+        echo ">>> updating $id"
+        oc-plugin update "$id" || { echo "ERROR: $id not updated"; RC=1; }
+        continue
     fi
     echo ">>> installing $id"
     oc-plugin install "$GIT/$id.git" || { echo "ERROR: $id not installed"; RC=1; }
@@ -206,7 +289,12 @@ OCP=/usr/data/opencreator/plugin-manager/oc-plugin
 RC=0; SU=""
 [ "$(id -u)" = 0 ] || SU="sudo env PATH=$PATH OC_NO_PEER=1 OC_MDNS_NO_PEER=1 OC_WG_NO_PEER=1 OC_API_REMOTE_HOST=$OC_API_REMOTE_HOST"
 for id in opencreator-mdns api-server; do
-    if [ -f "/usr/data/opencreator/plugins/$id/opencreator-plugin.json" ]; then echo "[OK] $id"; continue; fi
+    if [ -f "/usr/data/opencreator/plugins/$id/opencreator-plugin.json" ]; then
+        case " $OLD " in *" $id "*) ;; *) echo "[OK] $id"; continue ;; esac
+        echo ">>> updating $id"
+        $SU sh "$OCP" update "$id" || { echo "ERROR: $id not updated"; RC=1; }
+        continue
+    fi
     echo ">>> installing $id"
     $SU sh "$OCP" install "$GIT/$id.git" || { echo "ERROR: $id not installed"; RC=1; }
 done
@@ -231,6 +319,7 @@ if busy 127.0.0.1; then
     say "A print is running: mDNS, API Server and Mode Monitor are not checked now. When it is done: sh $HERE/scripts/oc-peer.sh"
     finish skip
 fi
+NEWEST="$(newest)"
 if [ "$SIDE" = soc ]; then
     need opencreator-mdns
 else
@@ -279,7 +368,7 @@ if [ "$WANT" = yes ]; then
     elif busy "$P_HOST"; then
         say "A print is running on the $PEER_NAME: nothing is installed there now. When it is done: sh $HERE/scripts/oc-peer.sh"
         WANT=skip
-    elif by_link && [ "$(probe "$P_HOST")" = complete ]; then
+    elif by_link && [ "$(probe_again "$P_HOST")" = complete ]; then
         say "[OK] $PEER_NAME $P_HOST: completed, without SSH."
         WANT=full
     fi
@@ -301,9 +390,10 @@ fi
 
 # ---- the other machine, over SSH ------------------------------------------------------------------------------
 if [ "$WANT" = yes ]; then
+    OLD="$(probe "$P_HOST")"; case "$OLD" in "todo "*) OLD="${OLD#todo }" ;; *) OLD="" ;; esac
     ME="$(ip -4 route get "$P_HOST" 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1)"
-    if [ "$SIDE" = soc ]; then RUN="GIT=$GIT; export OC_MDNS_CREATOR_IP=$ME; $ON_SBC"
-    else RUN="GIT=$GIT; export OC_API_REMOTE_HOST=$ME; $ON_SOC"; fi
+    if [ "$SIDE" = soc ]; then RUN="GIT=$GIT; OLD=\"$OLD\"; export OC_MDNS_CREATOR_IP=$ME; $ON_SBC"
+    else RUN="GIT=$GIT; OLD=\"$OLD\"; export OC_API_REMOTE_HOST=$ME; $ON_SOC"; fi
     say ""
     say "Connecting to $P_USER@$P_HOST:$P_PORT. The password goes to ssh only and is not stored."
     # shellcheck disable=SC2086

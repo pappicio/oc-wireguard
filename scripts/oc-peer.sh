@@ -34,6 +34,8 @@ UPDATE=0; [ "${2:-}" != --update ] || UPDATE=1
 GIT="${OC_PEER_GIT:-https://github.com/pappicio}"
 SOC_ROOT=/usr/data/opencreator
 PATH="$PATH:/usr/local/bin:/opt/bin:/opt/sbin"; export PATH
+# some routers lose an answer when the IPv4 and the IPv6 of a site are asked together: "Could not resolve host"
+RES_OPTIONS="${RES_OPTIONS:-single-request-reopen timeout:2 attempts:5}"; export RES_OPTIONS
 
 if [ -d "$SOC_ROOT" ]; then
     SIDE=soc
@@ -371,6 +373,9 @@ elif [ "$UPDATE" = 1 ]; then
 fi
 # linked, and it answers: there is nothing to ask
 ASK=1
+if [ "$WANT" = yes ] && [ -n "$P_HOST" ] && [ "$P_HOST" = "$(link_ip)" ]; then
+    case "$FOUND" in "todo "*) ASK=0 ;; esac
+fi
 if [ "$WANT" = yes ] && [ -z "$P_HOST" ]; then
     P_HOST="$(link_ip)"
     if [ -n "$P_HOST" ]; then

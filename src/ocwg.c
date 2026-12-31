@@ -36,6 +36,7 @@
 #include "qrcodegen.h"
 #include "sha256.h"
 #include "screen.h"
+#include "oc_peer.h"
 
 #define VERSION   "0.7.0"
 #define SCREEN_PORT 8085  /* touchscreen-server */
@@ -565,6 +566,7 @@ static void watch(void)
  * ephemeral port to 224.0.0.251:5353, responders answer straight to us. */
 static int mdns_resolve(const char *name, char *out, size_t outn, int timeout_ms)
 {
+	if (oc_peer_known(name, out, outn) == 0) return 0;
 	unsigned char q[300], r[1500];
 	size_t n = 12;
 	memset(q, 0, 12);
@@ -628,14 +630,15 @@ static int mdns_resolve(const char *name, char *out, size_t outn, int timeout_ms
 static char   sbc_ip[48];
 static time_t sbc_checked;
 
-/* IP of the SBC. The setting is a static IP; while it is empty we try
- * opencreatorsbc.local every 30 s and, when it answers, save its IP as the setting. */
+/* IP of the SBC: from OpenCreator's link, which follows it when it changes. Without the link the setting is a static IP; while
+ * it is empty we try opencreatorsbc.local every 30 s and, when it answers, save its IP as the setting. */
 #define SBC_MDNS_NAME "opencreatorsbc.local"
 static void save_config(void);
 static const char *sbc_addr(int force)
 {
 	time_t now = time(NULL);
 	struct in_addr tmp;
+	if (oc_peer_linked(sbc_ip, sizeof sbc_ip) == 0) return sbc_ip;
 	if (cfg.sbc_host[0] && inet_pton(AF_INET, cfg.sbc_host, &tmp) == 1) {
 		cpy(sbc_ip, sizeof sbc_ip, cfg.sbc_host);
 		return sbc_ip;

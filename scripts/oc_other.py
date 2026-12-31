@@ -14,6 +14,9 @@ import subprocess
 import sys
 import urllib.request
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import oc_net  # noqa: E402
+
 PRINTER = os.path.isdir("/usr/data/opencreator")
 if PRINTER:
     NAME, SAVED, KEY, LIST = "opencreatorsbc.local", "/usr/data/opencreator/api-server.json", "remote_host", "/api/sbc-plugins"
@@ -53,14 +56,14 @@ def answers(ip, port):
 
 
 def candidates(given):
-    """The IP given, the one of its name, the one saved by API Server / Mode Monitor."""
+    """The IP given, the one of the link, the one of its name, the one saved by API Server / Mode Monitor."""
     try:
         with open(SAVED, encoding="utf-8") as f:
             saved = str(json.load(f).get(KEY) or "").strip()
     except (OSError, ValueError, AttributeError):
         saved = ""
     seen = set()
-    for host in given + [NAME, saved]:
+    for host in given + [oc_net.linked(), NAME, saved]:
         ip = address(host) if host else None
         if ip and ip not in seen and not ip.startswith("127."):
             seen.add(ip)

@@ -2,8 +2,15 @@
 # oc-peer.sh: keeps the two sides of OpenCreator complete. The same file is in every plugin; run by install / update:
 #   sh scripts/oc-peer.sh soc|sbc|any [--update]        (where the plugin runs: elsewhere it does nothing)
 #
-#   Creator 5 (SoC)   opencreator-mdns, api-server
-#   SBC (tunneled)    oc-plugin manager for SBC, oc-tunneled-mode-monitor, oc-tunneled-mdns
+#   Creator 5 (SoC)   api-server
+#   SBC               oc-plugin manager for SBC, oc-tunneled-mode-monitor
+#
+# The SBC can be any computer with Linux and systemd: a Raspberry, an Orange Pi, a mini PC, an old notebook. With Klipper and
+# Moonraker, and the USB cable, it is there for tunneled mode; without them it runs the plugins for a printer in SoC mode.
+# The first time its address, user and password are asked, once. Then the two are linked, and nothing is asked any more.
+#
+# The two find each other with OpenCreator's own link (oc-plugin link). The mDNS plugins are not needed any more: they are
+# removed from both machines, but only when every plugin on both knows how to do without (oc_ready, no_mdns below).
 #
 # What is missing here is installed with oc-plugin, what is missing on the other machine over SSH. What is there is
 # updated, only when its repository has a newer version; never during a print. On the Creator it asks if there is an SBC; on the SBC the Creator is always there.
@@ -14,6 +21,7 @@
 # It always exits 0: a missing SBC, a wrong password or no network never stop the plugin's own installation.
 # --update asks nothing when the other side is complete, or when "no SBC" was answered at the last install.
 # OC_PEER_OUT=file: the answers are written there (PEER=yes|no|skip HOST= USER= PORT= SSH=1), to not ask them twice.
+# KLIPPER=no there: an SBC without Klipper, so there is no config to write on it.
 set -u
 
 HERE="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
@@ -32,7 +40,7 @@ if [ -d "$SOC_ROOT" ]; then
     PLUGINS="$SOC_ROOT/plugins"; STATE="$SOC_ROOT/.oc-peer"
     PEER_NAME=SBC; PEER_MDNS=opencreatorsbc.local; PEER_USER=pi
     PEER_API=/api/sbc-plugins
-    PEER_IDS="oc-plugin-manager-for-SBC oc-tunneled-mode-monitor oc-tunneled-mdns"
+    PEER_IDS="oc-plugin-manager-for-SBC oc-tunneled-mode-monitor"
 else
     SIDE=sbc
     PLUGINS="${OC_PLUGINS_DIR:-$HOME/printer_data/plugins}"; STATE="$HOME/printer_data/.oc-peer"
@@ -40,7 +48,7 @@ else
     PLUGINS_TOO="$(dirname "$HERE") $HOME/opencreator-plugins $HOME/printer_data/plugins"
     PEER_NAME="Creator 5 (SoC)"; PEER_MDNS=opencreatorsoc.local; PEER_USER=opencreator
     PEER_API=/api/plugins
-    PEER_IDS="opencreator-mdns api-server"
+    PEER_IDS="api-server"
 fi
 case "${1:-any}" in any|"$SIDE") ;; *) exit 0 ;; esac
 if ( : < /dev/tty > /dev/tty ) 2>/dev/null; then TTY=1; else TTY=0; fi
@@ -52,10 +60,24 @@ ask() {
     ANSWER=""; read -r ANSWER < /dev/tty || ANSWER=""
     [ -n "$ANSWER" ] || ANSWER="$2"
 }
+# sbc_klipper yes: "no" if the Mode Monitor of the SBC says that Klipper is not on that machine
+sbc_klipper() {
+    [ "$1" = yes ] && [ "$SIDE" = soc ] && [ -n "${PY:-}" ] || return 0
+    "$PY" -I - "$P_HOST" 2>/dev/null <<'EOF' || true
+import json, sys, time, urllib.request
+for wait in (2, 3, 4, 0):           # just installed: it may be starting
+    try:
+        with urllib.request.urlopen("http://%s:8765/api/data/sbc_klipper" % sys.argv[1], timeout=5) as r:
+            print({"0": "no", "1": "yes"}.get(json.load(r)["value"].strip(), ""))
+        break
+    except Exception:
+        time.sleep(wait)
+EOF
+}
 remember() { printf '%s\n' "$1" > "$STATE" 2>/dev/null || true; }
 finish() {
-    [ -z "${OC_PEER_OUT:-}" ] || printf 'PEER=%s\nHOST=%s\nUSER=%s\nPORT=%s\nSSH=%s\n' \
-        "$1" "${P_HOST:-}" "${P_USER:-}" "${P_PORT:-}" "${P_SSH:-}" > "$OC_PEER_OUT" 2>/dev/null || true
+    [ -z "${OC_PEER_OUT:-}" ] || printf 'PEER=%s\nHOST=%s\nUSER=%s\nPORT=%s\nSSH=%s\nKLIPPER=%s\n' \
+        "$1" "${P_HOST:-}" "${P_USER:-}" "${P_PORT:-}" "${P_SSH:-}" "$(sbc_klipper "$1")" > "$OC_PEER_OUT" 2>/dev/null || true
     exit 0
 }
 
@@ -81,7 +103,7 @@ except OSError:
     pass
 raw = git.replace("https://github.com/", "https://raw.githubusercontent.com/")
 found = []
-for name in ("opencreator-mdns", "api-server", "oc-tunneled-mode-monitor", "oc-tunneled-mdns"):
+for name in ("api-server", "oc-tunneled-mode-monitor"):
     try:
         with urllib.request.urlopen("%s/%s/main/opencreator-plugin.json" % (raw, name), timeout=8) as r:
             version = str(json.loads(r.read().decode("utf-8-sig"))["version"])
@@ -153,9 +175,18 @@ EOF
 }
 limit() { if command -v timeout >/dev/null 2>&1; then timeout "$@"; else shift; "$@"; fi; }
 first_ip() { grep -Eo '[0-9]{1,3}(\.[0-9]{1,3}){3}' | grep -v '^127\.' | head -n 1; }
-# IP of the other machine: mDNS first, then what the other plugins already know
+# link_ip: the address of the other machine in OpenCreator's link, which keeps it up to date
+link_ip() {
+    for d in "$PLUGINS" ${PLUGINS_TOO:-}; do
+        [ -f "$d/.link.json" ] || continue
+        sed -n 's/.*"address"[[:space:]]*:[[:space:]]*"\([0-9.]*\)".*/\1/p' "$d/.link.json" 2>/dev/null | first_ip
+        return 0
+    done
+}
+# IP of the other machine: the link first, then mDNS if it is there, then what the other plugins already know
 find_peer() {
-    ip=""
+    ip="$(link_ip)"
+    [ -z "$ip" ] || { printf '%s\n' "$ip"; return 0; }
     if command -v avahi-resolve-host-name >/dev/null 2>&1; then
         ip="$(limit 6 avahi-resolve-host-name -4 "$PEER_MDNS" 2>/dev/null | first_ip)"
     fi
@@ -200,10 +231,9 @@ need() {
     fi || say "WARNING: that did not work. By hand: oc-plugin $do_it"
 }
 
-# OC_PEER_KEEP=1 (plugins with more to do there, like oc-link.sh): the SSH connection stays open for a few minutes,
-# so that the password is asked once. OpenSSH only; the socket is in a folder that only this user can open.
+# The SSH connection stays open for a few minutes (oc-link.sh comes after, and closes it), so that the password is asked once. OpenSSH only; the socket is in a folder that only this user can open.
 SSH_KEEP=""
-if [ "${OC_PEER_KEEP:-}" = 1 ] && ssh -V 2>&1 | grep -q OpenSSH; then
+if ssh -V 2>&1 | grep -q OpenSSH; then
     CTL="/tmp/.oc-ssh-$(id -u)"
     mkdir -m 700 "$CTL" 2>/dev/null || true
     if [ -d "$CTL" ] && [ ! -L "$CTL" ] && [ -O "$CTL" ]; then
@@ -218,7 +248,7 @@ by_link() {
         for f in "$d/api-server/scripts/oc_setup.py" "$d/oc-tunneled-mode-monitor/scripts/oc_setup.py"; do
             [ -f "$f" ] && [ -n "$PY" ] && "$PY" -I "$f" check "$P_HOST" 2>/dev/null || continue
             for id in $(probe "$P_HOST"); do
-                case "$id" in opencreator-mdns|api-server|oc-tunneled-*) ;; *) continue ;; esac
+                case "$id" in api-server|oc-tunneled-*) ;; *) continue ;; esac
                 say ">>> installing or updating $id on the $PEER_NAME, without SSH: it can take some minutes"
                 "$PY" -I "$f" install "$id" || return 1
             done
@@ -246,6 +276,9 @@ ON_SBC='
 export OC_NO_PEER=1 OC_MDNS_NO_PEER=1 OC_WG_NO_PEER=1 PATH="/usr/local/bin:$PATH"
 [ ! -d /usr/data/opencreator ] || { echo "ERROR: this is the Creator, not the SBC"; exit 1; }
 [ "$(id -u)" != 0 ] || { echo "ERROR: log in as the normal user (for example pi), not as root"; exit 1; }
+command -v systemctl >/dev/null 2>&1 || { echo "ERROR: this Linux has no systemd: Debian, Ubuntu, Raspberry Pi OS, Armbian and Mint have it"; exit 1; }
+command -v sudo >/dev/null 2>&1 || { echo "ERROR: sudo is missing here. As root: apt install sudo; usermod -aG sudo $(id -un); then log in again"; exit 1; }
+echo "sudo may ask for the password of this user:"; sudo -v || { echo "ERROR: $(id -un) cannot use sudo here. As root: usermod -aG sudo $(id -un)"; exit 1; }
 RC=0
 if command -v oc-plugin >/dev/null 2>&1; then
     echo "[OK] oc-plugin manager for SBC"
@@ -262,13 +295,16 @@ else
 fi
 if ! command -v oc-plugin >/dev/null 2>&1; then
     echo ">>> installing the oc-plugin manager for SBC"
-    command -v git >/dev/null 2>&1 || { sudo apt-get update; sudo apt-get install -y git; }
+    if ! command -v git >/dev/null 2>&1; then
+        command -v apt-get >/dev/null 2>&1 || { echo "ERROR: please install git, curl and python3 here, then try again"; exit 1; }
+        sudo apt-get update; sudo apt-get install -y git || { echo "ERROR: git not installed"; exit 1; }
+    fi
     D="$HOME/oc-plugin-manager-for-SBC"
     if [ -d "$D/.git" ]; then git -C "$D" pull --ff-only; else rm -rf "$D"; git clone "$GIT/oc-plugin-manager-for-SBC-.git" "$D"; fi
     sh "$D/install.sh"
     command -v oc-plugin >/dev/null 2>&1 || { echo "ERROR: oc-plugin manager not installed"; exit 1; }
 fi
-for id in oc-tunneled-mode-monitor oc-tunneled-mdns; do
+for id in oc-tunneled-mode-monitor; do
     if [ -f "$HOME/printer_data/plugins/$id/opencreator-plugin.json" ] || [ -f "$HOME/opencreator-plugins/$id/opencreator-plugin.json" ]; then
         case " $OLD " in *" $id "*) ;; *) echo "[OK] $id"; continue ;; esac
         echo ">>> updating $id"
@@ -279,7 +315,6 @@ for id in oc-tunneled-mode-monitor oc-tunneled-mdns; do
     oc-plugin install "$GIT/$id.git" || { echo "ERROR: $id not installed"; RC=1; }
 done
 exit $RC'
-# mDNS first: api-server does not install without it
 # shellcheck disable=SC2016
 ON_SOC='
 export OC_NO_PEER=1 OC_MDNS_NO_PEER=1 OC_WG_NO_PEER=1 PATH="$PATH:/opt/bin:/opt/sbin:/usr/local/bin:/usr/bin:/bin"
@@ -288,7 +323,7 @@ OCP=/usr/data/opencreator/plugin-manager/oc-plugin
 [ -f "$OCP" ] || { echo "ERROR: oc-plugin not found: update OpenCreator"; exit 1; }
 RC=0; SU=""
 [ "$(id -u)" = 0 ] || SU="sudo env PATH=$PATH OC_NO_PEER=1 OC_MDNS_NO_PEER=1 OC_WG_NO_PEER=1 OC_API_REMOTE_HOST=$OC_API_REMOTE_HOST"
-for id in opencreator-mdns api-server; do
+for id in api-server; do
     if [ -f "/usr/data/opencreator/plugins/$id/opencreator-plugin.json" ]; then
         case " $OLD " in *" $id "*) ;; *) echo "[OK] $id"; continue ;; esac
         echo ">>> updating $id"
@@ -307,25 +342,18 @@ manual() {
     if [ "$SIDE" = soc ]; then
         say "  curl -fsSL https://raw.githubusercontent.com/pappicio/oc-plugin-manager-for-SBC-/main/install.sh | sh"
         say "  oc-plugin install $GIT/oc-tunneled-mode-monitor.git"
-        say "  oc-plugin install $GIT/oc-tunneled-mdns.git"
     else
-        say "  oc-plugin install $GIT/opencreator-mdns.git"
         say "  oc-plugin install $GIT/api-server.git"
     fi
 }
 
 # ---- this machine: what does not depend on the other one ------------------------------------------------------
 if busy 127.0.0.1; then
-    say "A print is running: mDNS, API Server and Mode Monitor are not checked now. When it is done: sh $HERE/scripts/oc-peer.sh"
+    say "A print is running: API Server and Mode Monitor are not checked now. When it is done: sh $HERE/scripts/oc-peer.sh"
     finish skip
 fi
 NEWEST="$(newest)"
-if [ "$SIDE" = soc ]; then
-    need opencreator-mdns
-else
-    need oc-tunneled-mode-monitor
-    need oc-tunneled-mdns
-fi
+[ "$SIDE" = soc ] || need oc-tunneled-mode-monitor
 
 # ---- the other machine: is it there, and which one ------------------------------------------------------------
 KNOWN="$(cat "$STATE" 2>/dev/null)"
@@ -341,6 +369,15 @@ elif [ "$UPDATE" = 1 ]; then
         down) [ "$KNOWN" != ok ] || { echo "$PEER_NAME not answering now: not checked."; WANT=skip; } ;;
     esac
 fi
+# linked, and it answers: there is nothing to ask
+ASK=1
+if [ "$WANT" = yes ] && [ -z "$P_HOST" ]; then
+    P_HOST="$(link_ip)"
+    if [ -n "$P_HOST" ]; then
+        FOUND="$(probe "$P_HOST")"
+        case "$FOUND" in complete) echo "[OK] $PEER_NAME $P_HOST: linked, complete."; WANT=full ;; down) P_HOST="" ;; *) ASK=0 ;; esac
+    fi
+fi
 if [ "$WANT" = yes ] && [ "$TTY" != 1 ]; then
     echo "No terminal: $PEER_NAME not checked. From an SSH terminal: sh $HERE/scripts/oc-peer.sh"
     WANT=skip
@@ -348,18 +385,23 @@ fi
 if [ "$WANT" = yes ]; then
     say ""
     say "===== $PEER_NAME ====="
-    if [ "$SIDE" = soc ]; then
-        ask "Is an SBC (Raspberry, Radxa, Orange Pi...) connected for tunneled mode?" Y/n
+    if [ "$SIDE" = soc ] && [ "$ASK" = 1 ]; then
+        say "The plugins can also run on another computer with Linux: a Raspberry, an Orange Pi, a mini PC, an old notebook."
+        say "With Klipper and the USB cable it can do tunneled mode too; without them it helps the printer in SoC mode."
+        ask "Do you have one, on and on the same network?" Y/n
         case "$ANSWER" in n|N|no|NO|No) say "No SBC."; remember none; WANT=no ;; esac
     fi
 fi
 if [ "$WANT" = yes ]; then
-    if [ -z "$P_HOST" ]; then say "Looking for $PEER_MDNS..."; P_HOST="$(find_peer)"; fi
-    [ -n "$P_HOST" ] || say "$PEER_MDNS not found."
+    if [ "$ASK" = 0 ]; then say "Linked: $P_HOST"
+    else
+    if [ -z "$P_HOST" ]; then say "Looking for the $PEER_NAME..."; P_HOST="$(find_peer)"; fi
+    [ -n "$P_HOST" ] || say "Not found by itself. Its address: on that machine, hostname -I; or the list of devices of your router."
     ask "$PEER_NAME IP address" "$P_HOST"; P_HOST="$ANSWER"
     case "$P_HOST" in
         ''|-*|*[!A-Za-z0-9.-]*) say "ERROR: IP address not valid."; P_HOST=""; manual; WANT=skip ;;
     esac
+    fi
 fi
 if [ "$WANT" = yes ]; then
     if [ "$(probe "$P_HOST")" = complete ]; then
@@ -392,7 +434,7 @@ fi
 if [ "$WANT" = yes ]; then
     OLD="$(probe "$P_HOST")"; case "$OLD" in "todo "*) OLD="${OLD#todo }" ;; *) OLD="" ;; esac
     ME="$(ip -4 route get "$P_HOST" 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1)"
-    if [ "$SIDE" = soc ]; then RUN="GIT=$GIT; OLD=\"$OLD\"; export OC_MDNS_CREATOR_IP=$ME; $ON_SBC"
+    if [ "$SIDE" = soc ]; then RUN="GIT=$GIT; OLD=\"$OLD\"; export OC_CREATOR_IP=$ME; $ON_SBC"
     else RUN="GIT=$GIT; OLD=\"$OLD\"; export OC_API_REMOTE_HOST=$ME; $ON_SOC"; fi
     say ""
     say "Connecting to $P_USER@$P_HOST:$P_PORT. The password goes to ssh only and is not stored."
@@ -403,6 +445,118 @@ if [ "$WANT" = yes ]; then
     else
         say "WARNING: $PEER_NAME not completed (see the messages above)."
         manual; WANT=skip
+    fi
+fi
+
+# ---- the link: from here on the two find each other by themselves, and no SSH is needed any more -------------------
+# Now that there is an SSH connection, or at an install. An update does not ask again: API Server and Mode Monitor do it.
+if [ "$WANT" = full ] && [ -z "$(link_ip)" ] && { [ "$P_SSH" = 1 ] || [ "$UPDATE" = 0 ]; }; then
+    LINK=""
+    for d in "$PLUGINS" ${PLUGINS_TOO:-}; do
+        for id in api-server oc-tunneled-mode-monitor; do [ ! -f "$d/$id/scripts/oc-link.sh" ] || LINK="$d/$id/scripts/oc-link.sh"; done
+    done
+    if [ -n "$LINK" ]; then
+        KNOWS="$(mktemp 2>/dev/null)" && {
+            printf 'PEER=yes\nHOST=%s\nUSER=%s\nPORT=%s\n' "$P_HOST" "$P_USER" "$P_PORT" > "$KNOWS"
+            OC_NO_PEER='' OC_LINK_YES="${P_SSH:-}" OC_PEER_OUT="$KNOWS" sh "$LINK" || true
+            rm -f "$KNOWS"
+        }
+    fi
+fi
+
+# ---- the mDNS plugins, not needed any more -----------------------------------------------------------------------
+# oc_ready: every plugin of ours on this machine has this same script, so none of them needs the names any more
+oc_ready() {
+    for d in "$PLUGINS" ${PLUGINS_TOO:-}; do
+        for f in "$d"/*/scripts/oc-peer.sh; do
+            [ -f "$f" ] || continue
+            case "$f" in */opencreator-mdns/*|*/oc-tunneled-mdns/*) continue ;; esac
+            grep -q '^oc_ready()' "$f" || return 1
+        done
+    done
+}
+# the board of this machine is the bridge of API Server and Mode Monitor
+if [ "$SIDE" = soc ]; then BOARD="$SOC_ROOT/bridge/data"; MDNS=opencreator-mdns; PEER_ON=sbc; PEER_MDNS_ID=oc-tunneled-mdns
+else BOARD="$HOME/printer_data/bridge/data"; MDNS=oc-tunneled-mdns; PEER_ON=printer; PEER_MDNS_ID=opencreator-mdns; fi
+tell_peer() {
+    [ -n "$PY" ] || return 0
+    "$PY" -I - "$1" 2>/dev/null <<'EOF' || true
+import sys, urllib.request
+urllib.request.urlopen(urllib.request.Request("http://%s:8765/api/data/peer-ready" % sys.argv[1], data=b"1", method="POST"), timeout=8).read()
+EOF
+}
+peer_has_mdns() {
+    [ -n "$PY" ] || return 1
+    "$PY" -I - "$1" "$PEER_API" "$PEER_MDNS_ID" 2>/dev/null <<'EOF'
+import json, sys, urllib.request
+with urllib.request.urlopen("http://%s:8765%s" % tuple(sys.argv[1:3]), timeout=8) as r:
+    sys.exit(not any(p.get("id") == sys.argv[3] and p.get("installed", True) for p in json.load(r)["plugins"]))
+EOF
+}
+# link_answers: the link is there and the other machine answers through it
+link_answers() {
+    [ -n "$PY" ] || return 1
+    "$PY" -I - 2>/dev/null <<'EOF'
+import json, urllib.request
+with urllib.request.urlopen("http://127.0.0.1:7135/peer/status", timeout=20) as r:
+    json.load(r)
+EOF
+}
+# oc_plugin_works: an "oc-plugin install", "update" or "remove" is running now
+oc_plugin_works() {
+    [ -n "$PY" ] || return 1
+    "$PY" -I - 2>/dev/null <<'EOF'
+import glob, sys
+for path in glob.glob("/proc/[0-9]*/cmdline"):
+    try:
+        with open(path, "rb") as f:
+            args = f.read().split(b"\0")
+    except OSError:
+        continue
+    at = [i for i, a in enumerate(args) if a.endswith(b"oc_plugin.py")]
+    if at and set(args[at[0] + 1:]) & {b"install", b"update", b"remove"}:
+        sys.exit(0)
+sys.exit(1)
+EOF
+}
+# no_mdns HOST: in the background, because "oc-plugin update" of all the plugins must not find one missing halfway: it waits
+# for that to end. Then away from both machines. With an SBC, only if the link answers.
+no_mdns() {
+    trap '' HUP
+    LOCK="/tmp/.oc-no-mdns-$(id -u)"
+    mkdir "$LOCK" 2>/dev/null || return 0
+    trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+    n=0
+    while [ "$n" -lt 360 ]; do
+        sleep "${OC_NO_MDNS_WAIT:-5}"; n=$((n + 1))
+        oc_plugin_works || break
+    done
+    if busy 127.0.0.1; then return 0; fi
+    if [ -n "$1" ] && busy "$1"; then return 0; fi
+    OCP="$(command -v oc-plugin 2>/dev/null)" || OCP="$SOC_ROOT/plugin-manager/oc-plugin"
+    [ -f "$OCP" ] || return 0
+    export OC_NO_PEER=1 OC_MDNS_NO_PEER=1 OC_WG_NO_PEER=1
+    if [ -n "$1" ]; then
+        link_answers || return 0
+        if sh "$OCP" --on "$PEER_ON" list 2>/dev/null | grep -q "^$PEER_MDNS_ID "; then sh "$OCP" --on "$PEER_ON" remove "$PEER_MDNS_ID"; fi
+    fi
+    if have "$MDNS" >/dev/null; then sh "$OCP" remove "$MDNS"; fi
+}
+if [ "$WANT" != skip ] && [ "$(basename "$HERE")" != "$MDNS" ] && oc_ready; then
+    mkdir -p "$BOARD" 2>/dev/null || true
+    echo 1 2>/dev/null > "$BOARD/oc-ready" || true
+    if [ "$WANT" = no ]; then
+        if have "$MDNS" >/dev/null; then
+            echo "The plugin $MDNS is not needed any more: it is being removed."
+            no_mdns "" < /dev/null >/dev/null 2>&1 &
+        fi
+    else
+        tell_peer "$P_HOST"
+        # an "if", not "||": the whole line would go to the background with the output of this script still open, and
+        # oc-plugin, that reads it to the end, would wait for what waits for oc-plugin
+        if [ -f "$BOARD/peer-ready" ] && { have "$MDNS" >/dev/null || peer_has_mdns "$P_HOST"; }; then
+            no_mdns "$P_HOST" < /dev/null >/dev/null 2>&1 &
+        fi
     fi
 fi
 

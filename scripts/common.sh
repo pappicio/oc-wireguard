@@ -92,9 +92,9 @@ oc_setup() {
 }
 
 # ------------------------------------------------------------------
-# SBC (tunneled mode) over SSH, same flow as opencreator-mdns:
+# SBC (tunneled mode) over SSH:
 # copies sbc/oc-tunneled-wireguard-route to ~/oc-tunneled-wireguard-route on the SBC and runs
-# its bootstrap: oc-plugin (if missing) -> oc-tunneled-mdns (if missing) ->
+# its bootstrap: oc-plugin (if missing) ->
 # oc-plugin install ~/oc-tunneled-wireguard-route. Skipped with OC_WG_NO_PEER=1.
 # ------------------------------------------------------------------
 # "version SoC-IP SBC-IP" of the SBC part installed last, written only when its installation worked

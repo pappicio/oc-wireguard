@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "util.h"
+#include "oc_peer.h"
 
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -569,6 +570,11 @@ int resolve_host_ip(const char *host, char *out, size_t outsz, int *is_v6)
         return 0;
     }
 
+    if (oc_peer_known(host, out, outsz) == 0) {
+        if (is_v6) *is_v6 = 0;
+        return 0;
+    }
+
     /* The Creator libc cannot resolve .local names: ask Avahi first. */
     {
         const char *res = getenv("OC_AVAHI_RESOLVER");
@@ -593,6 +599,10 @@ int resolve_host_ip(const char *host, char *out, size_t outsz, int *is_v6)
     he = gethostbyname(host);
     if (he && he->h_addrtype == AF_INET && he->h_addr_list[0]) {
         inet_ntop(AF_INET, he->h_addr_list[0], out, (socklen_t)outsz);
+        if (is_v6) *is_v6 = 0;
+        return 0;
+    }
+    if (!strcasecmp(host, OC_NAME_SBC) && oc_peer_saved(out, outsz) == 0) {
         if (is_v6) *is_v6 = 0;
         return 0;
     }

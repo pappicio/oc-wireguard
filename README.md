@@ -4,8 +4,12 @@ WireGuard VPN inside the Creator 5 kernel. Native C daemon, web page on port 879
 
 ![The page: status, users and roles](docs/page.png)
 
-> **Disclaimer:** use this plugin at your own risk. The author takes no responsibility for any damage to the printer,
-> to prints, to property or to people caused by using it.
+> **Disclaimer**
+>
+> This plugin is provided "as is", without warranty of any kind, express or implied. Whoever installs or uses it does so entirely at
+> their own risk and under their own full responsibility. To the maximum extent permitted by law, the author accepts no
+> liability of any kind for any damage, loss or injury, direct or indirect, to the printer, to prints, to property, to data or
+> to people, arising from installing it, using it or not being able to use it. By installing it you accept these terms.
 
 **Here or on the SBC?** The same VPN server exists for the SBC too: [oc-tunneled-wireguard](https://github.com/pappicio/oc-tunneled-wireguard),
 where it works with the printer off and nothing runs on the Creator 5. Only one of the two is installed. If there is an SBC the installer

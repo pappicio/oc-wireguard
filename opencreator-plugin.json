@@ -3,7 +3,7 @@
   "name": "OpenCreator WireGuard",
   "author": "pappicio",
   "version": "0.8.0",
-  "description": "WireGuard VPN running in the Creator 5 kernel (native modules, about 115 KB of RAM). Users with QR codes and .conf files, on and off also from HappyScreen, admin login, settings web page on port 8792.",
+  "description": "WireGuard VPN running in the Creator 5 kernel (native modules, about 115 KB of RAM). Users with QR codes and .conf files, on and off also from HappyScreen, admin login, settings web page on port 8792. Provided as is, without any warranty: the author accepts no liability of any kind for any damage. Whoever installs or uses it does so at their own risk and under their own full responsibility.",
   "install_on": "printer",
   "requires": {
     "models": ["Creator5", "Creator5Pro"],

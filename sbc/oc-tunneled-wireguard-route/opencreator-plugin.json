@@ -3,7 +3,7 @@
   "name": "OC WireGuard route (SBC)",
   "author": "pappicio",
   "version": "0.2.0",
-  "description": "SBC side of OC WireGuard: keeps the return route 10.87.92.0/24 via the static IP of the Creator 5, so VPN clients reach Mainsail on the SBC in tunneled mode. Installed by oc-wireguard on the Creator over SSH.",
+  "description": "SBC side of OC WireGuard: keeps the return route 10.87.92.0/24 via the static IP of the Creator 5, so VPN clients reach Mainsail on the SBC in tunneled mode. Installed by oc-wireguard on the Creator over SSH. Provided as is, without any warranty: the author accepts no liability of any kind for any damage. Whoever installs or uses it does so at their own risk and under their own full responsibility.",
   "requires": {
     "modes": ["sbc"]
   },
